@@ -1,19 +1,4 @@
 # Key, token
 .env
-.env.*
-!.env.example
 
-# Tài khoản, bài viết, ảnh, file tải lên
-data/
-*.pdf
-bai_tham_khao*.txt
 
-# Báo cáo nội bộ
-docs/
-
-# Python portable và file tạm
-runtime/
-__pycache__/
-*.log
-.vscode/
-.idea/
