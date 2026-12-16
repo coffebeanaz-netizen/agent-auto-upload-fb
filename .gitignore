@@ -1,4 +1,12 @@
 # Key, token
 .env
 
+# Dữ liệu riêng: tài khoản, bài nháp, ảnh tải lên
+data/
 
+# Python portable (tải lại theo README)
+runtime/
+
+# File sinh tự động
+__pycache__/
+*.pyc

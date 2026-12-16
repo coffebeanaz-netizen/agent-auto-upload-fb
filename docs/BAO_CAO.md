@@ -1,13 +1,13 @@
 # Báo cáo dự án Auto Post Agent
 
-Cập nhật: 16/12/2026. Dành cho phiên làm việc sau: đọc file này trước, rồi đọc [README](../README.md).
+Cập nhật: 17/12/2026. Dành cho phiên làm việc sau: đọc file này trước, rồi đọc [README](../README.md).
 
 ## 1. Tóm tắt
 
 Công cụ nội bộ tạo bài viết và ảnh bằng Gemini, cho quản trị viên duyệt, rồi đăng lên Page Facebook
 **KHÓI Architects**. Người dùng dự kiến: 10-20 người. Người dùng trao đổi bằng tiếng Việt.
 
-**Tình trạng:** các chức năng ở mục 2 đã chạy được. 16/16 test đạt.
+**Tình trạng:** các chức năng ở mục 2 đã chạy được. 16/16 test đạt (chạy lại ngày 17/12/2026, sau khi sửa lỗi Python crash ở mục 9).
 
 ## 2. Chức năng đã có
 
@@ -25,14 +25,19 @@ Công cụ nội bộ tạo bài viết và ảnh bằng Gemini, cho quản tr�
 ## 3. Chạy dự án
 
 ```powershell
-cd d:\Agent-auto-push
+cd d:\Agent-auto-upload-fb
 .\start_web.bat                          # chỉ máy này, http://localhost:8000
 .\start_web.bat --host 0.0.0.0           # cho cả mạng nội bộ
 runtime\python\python.exe -m unittest    # chạy test
 ```
 
-- Máy không cài Python hay Node. Dự án dùng Python 3.12 portable trong `runtime/`, kèm `pypdfium2` và
+- Dự án dùng Python 3.12.8 portable (bản embeddable của python.org) trong `runtime/python/`, kèm `pypdfium2` và
   `pillow` (chỉ cần cho chức năng PDF). Phần còn lại chỉ dùng thư viện chuẩn.
+- Máy **có** một bản Python khác cài ở `C:\Users\PC\AppData\Local\Programs\Python\Python312`. File
+  `runtime/python/python312._pth` buộc bản portable chỉ dùng thư viện của chính nó và thêm thư mục dự án vào
+  đường dẫn. **Không được xóa file này** (xem mục 9).
+- `runtime/` không còn nằm trong git. Khi chuyển sang máy khác, phải chép nguyên thư mục `runtime/`, hoặc tải
+  lại bản embeddable 3.12.8, thêm `Lib/site-packages` (pypdfium2, pillow) và file `_pth` nói trên.
 - Phải khởi động lại trang sau khi sửa code Python hoặc `.env`. Mọi người sẽ phải đăng nhập lại, và
   yêu cầu đang tạo dở bị mất.
 - Lúc viết báo cáo, trang web **đang tắt**.
@@ -82,6 +87,8 @@ Không ghi giá trị bí mật vào tài liệu hay khung chat.
 
 File mẫu `.env.example` đã bị xóa khỏi thư mục, nhưng README vẫn nhắc đến.
 
+Link website (`chatgpt.site`) nằm trong `BRAND_INFO`. Ngày 17/12 đã xóa một dòng lạc lặp lại link này ở cuối `.env`.
+
 ## 6. Quy tắc cần giữ
 
 - **Chỉ đăng khi người dùng xác nhận.** Hệ thống chỉ đăng đúng phiên bản mà người duyệt đã xem.
@@ -101,6 +108,7 @@ File mẫu `.env.example` đã bị xóa khỏi thư mục, nhưng README vẫn 
 | `20261216-223006-567143` | Đã đăng | 4 ảnh, đăng bằng lệnh, đã đọc lại để xác nhận |
 | `20261216-230126-984886` | Đã đăng | 5 ảnh, phong cách tân cổ điển, quản trị viên đăng từ web |
 | `20261216-230658-160402` | Chờ duyệt | 1 ảnh, phong cách hiện đại |
+| `20261216-235928-004309` | Đã đăng | 8 ảnh, phong cách luxury |
 
 ## 8. Việc còn lại
 
@@ -115,9 +123,13 @@ File mẫu `.env.example` đã bị xóa khỏi thư mục, nhưng README vẫn 
 - Chưa thử nhiều người dùng cùng lúc. Hiện chỉ có 1 tài khoản quản trị.
 
 **Nên làm**
-- Tạo commit đầu tiên: git đã khởi tạo (nhánh `master`) nhưng chưa có commit nào. `.gitignore` đã loại `.env`,
-  `data/`, `runtime/`. Nếu đưa lên GitHub thì chọn Private.
-- Sao lưu riêng `data/` và `.env`, vì git không lưu hai mục này.
+- **Khẩn:** repo GitHub `coffebeanaz-netizen/agent-auto-upload-fb` đang **Public**. Hai commit đầu đã đưa
+  `data/` (gồm `users.json` chứa mật khẩu đã băm, bài nháp, ảnh) và `runtime/` lên. Ngày 17/12 đã sửa
+  `.gitignore` (loại `.env`, `data/`, `runtime/`, `__pycache__/`) và gỡ các file này khỏi git, nhưng **lịch sử
+  cũ vẫn còn trên GitHub**. Cần chuyển repo sang Private, rồi xóa khỏi lịch sử (viết lại lịch sử và force
+  push) hoặc tạo repo mới. Nên đổi mật khẩu các tài khoản trong web. `.env` chưa từng bị commit.
+- Sao lưu riêng `data/`, `.env` và `runtime/`, vì git không lưu các mục này.
+- Prompt phong cách `luxury` trong `autopost/studio.py` tự mâu thuẫn: vừa có "fireplace wall", vừa có "no fireplace".
 - Thay token Facebook bằng token từ app chỉ có quyền quản lý Trang. Token hiện tại kèm quyền quảng cáo,
   WhatsApp và tin nhắn.
 - Tạo lại `.env.example` hoặc sửa README cho khớp.
@@ -133,4 +145,8 @@ File mẫu `.env.example` đã bị xóa khỏi thư mục, nhưng README vẫn 
 - Đọc bài của Page không quản lý cần quyền Page Public Content Access do Meta duyệt; app hiện chưa có.
 - Đăng nhiều ảnh: tải từng ảnh với `published=false`, rồi đăng lên `/feed` kèm `attached_media`.
 - Tên ảnh quyết định thứ tự đăng. Ảnh biến thể có dạng `image-01_1.jpg`, đứng ngay sau ảnh gốc.
+- **Lỗi Python crash (đã sửa 17/12):** `import ctypes` làm Python crash (access violation), nên `tests.test_web`
+  và chức năng PDF hỏng. Nguyên nhân: thiếu `python312._pth`, nên Python đọc registry và thêm `Lib`, `DLLs`
+  của bản Python cài trên máy, rồi nạp nhầm `_ctypes.pyd`. Các file trong `runtime/` giống hệt bản chính thức,
+  nên tải lại Python không giải quyết được. Đã sửa bằng cách thêm file `_pth`.
 - Nếu PowerShell báo không tìm thấy `git`, mở lại IDE. Git nằm ở `C:\Program Files\Git\cmd`.
