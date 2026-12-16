@@ -10,13 +10,14 @@ from concurrent.futures import ThreadPoolExecutor
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import auth, facebook, pdf, pipeline, studio
+from . import auth, facebook, pdf, pipeline, scrape, studio
 
 STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/style.css": ("style.css", "text/css")}
+          "/style.css": ("style.css", "text/css"), "/logo.jpg": ("logo.jpg", "image/jpeg"),
+          "/logo-mark.jpg": ("logo-mark.jpg", "image/jpeg"), "/favicon.png": ("favicon.png", "image/png")}
 MAX_BODY = 100_000
 JOBS_PER_USER = 2
 
@@ -76,6 +77,21 @@ def text(body, key, limit):
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError(f"Nội dung không hợp lệ hoặc quá dài: {key}")
     return value.strip()
+
+
+MAX_REFS = 4  # số ảnh mẫu tối đa đưa vào Gemini
+
+
+def upload_folder(upload, owner):
+    folder = pdf._root() / upload
+    if (not re.fullmatch(r"[0-9a-f]{32}", upload) or not (folder / "owner.txt").is_file()
+            or (folder / "owner.txt").read_text(encoding="utf-8") != owner):
+        raise FileNotFoundError("Không tìm thấy ảnh đã tải. Hãy tải lại.")
+    return folder
+
+
+def upload_images(folder):
+    return sorted(f.name for f in folder.iterdir() if re.fullmatch(r"photo-\d{3}\.jpg", f.name))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -141,6 +157,22 @@ class Handler(BaseHTTPRequestHandler):
         source.unlink()
         self.send_json({"id": folder.name, "images": images})
 
+    def upload_image(self):
+        """Ảnh chụp màn hình bài mẫu. Thêm vào lần tải lên `id` nếu có, không thì tạo mới."""
+        size, user = self.body_size(scrape.MAX_IMAGE), auth.current_user(self.token())
+        if not user:
+            raise HttpError(401, "Phiên đăng nhập đã hết. Hãy đăng nhập lại.")
+        if not self.headers.get("Content-Type", "").startswith("image/"):
+            raise ValueError("Chỉ nhận ảnh JPG hoặc PNG.")
+        data = self.rfile.read(size)
+        if len(data) != size:
+            raise ValueError("File tải lên bị gián đoạn.")
+        upload = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+        folder = upload_folder(upload, user["name"]) if upload else pdf.create(user["name"])
+        if not scrape.save_image(folder, data):
+            raise ValueError(f"Ảnh hỏng hoặc nhỏ hơn {scrape.MIN_SIDE} px.")
+        self.send_json({"id": folder.name, "images": upload_images(folder)})
+
     def body(self):
         size = self.body_size(MAX_BODY)
         value = json.loads(self.rfile.read(size) or b"{}")
@@ -164,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if (method, path) == ("POST", "/api/pdfs"):
                 self.upload_pdf()
+                return
+            if (method, path) == ("POST", "/api/refs/image"):
+                self.upload_image()
                 return
             self.route(method, path, self.body() if method == "POST" else {})
         except HttpError as e:
@@ -243,6 +278,57 @@ class Handler(BaseHTTPRequestHandler):
                 user["name"], f"Viết bài từ PDF, {len(paths)} ảnh", studio.create_from_photos, paths,
                 choice(body, "style", studio.STYLES), choice(body, "kind", studio.PHOTO_KINDS),
                 text(body, "topic", studio.MAX_TOPIC), user["name"]), 202)
+        elif (method, path) == ("POST", "/api/refs/url"):
+            url = text(body, "url", 2000)
+            title, content, urls, _ = scrape.read_page(url)
+            folder = pdf.create(user["name"])
+            images = scrape.save_images(folder, urls)
+            if len(content) < 50 and not images:
+                raise ValueError("Không lấy được chữ hay ảnh từ trang này. Hãy dán chữ và tải ảnh lên.")
+            self.send_json({"id": folder.name, "title": title, "text": content, "images": images})
+        elif (method, path) == ("POST", "/api/refs/search"):
+            query, mode = text(body, "query", 300), choice(body, "mode", ("web", "free"))
+            if len(query) < 3:
+                raise ValueError("Hãy nhập nội dung cần tìm, ít nhất 3 ký tự.")
+            folder = pdf.create(user["name"])
+            if mode == "web":
+                self.send_json({"id": folder.name, "results": scrape.search_web(folder, query)})
+            else:
+                keywords, items = scrape.search_free(folder, query)
+                self.send_json({"id": folder.name, "keywords": keywords, "items": items})
+        elif (method, path) == ("POST", "/api/licensed/draft"):
+            names = body.get("images")
+            if (not isinstance(names, list) or not 1 <= len(names) <= pipeline.MAX_IMAGES
+                    or not all(isinstance(n, str) for n in names) or len(set(names)) != len(names)):
+                raise ValueError(f"Hãy chọn từ 1 đến {pipeline.MAX_IMAGES} ảnh.")
+            upload = text(body, "id", 32)
+            paths = [pdf.image_path(upload, n, user["name"]) for n in names]
+            licenses = json.loads((upload_folder(upload, user["name"]) / "licenses.json")
+                                  .read_text(encoding="utf-8"))
+            if not all(n in licenses for n in names):
+                raise ValueError("Chỉ dùng được ảnh có giấy phép từ kết quả tìm kiếm.")
+            self.send_json(start_job(
+                user["name"], f"Viết bài với {len(paths)} ảnh được phép dùng", studio.create_from_licensed,
+                paths, [licenses[n] for n in names], choice(body, "style", studio.STYLES),
+                text(body, "topic", studio.MAX_TOPIC), user["name"]), 202)
+        elif (method, path) == ("POST", "/api/refs/draft"):
+            count, names = body.get("count"), body.get("images", [])
+            if type(count) is not int or not 1 <= count <= pipeline.MAX_IMAGES:
+                raise ValueError(f"Số ảnh phải từ 1 đến {pipeline.MAX_IMAGES}.")
+            if (not isinstance(names, list) or len(names) > MAX_REFS
+                    or not all(isinstance(n, str) for n in names) or len(set(names)) != len(names)):
+                raise ValueError(f"Chọn tối đa {MAX_REFS} ảnh mẫu.")
+            reference = text(body, "reference", studio.MAX_MESSAGE)
+            if len(reference) < 50:
+                raise ValueError("Hãy dán phần chữ của bài mẫu, ít nhất 50 ký tự.")
+            if names and body.get("ack") is not True:
+                raise ValueError("Hãy xác nhận ảnh mẫu chỉ dùng để tham khảo phong cách.")
+            paths = [pdf.image_path(text(body, "id", 32), n, user["name"]) for n in names]
+            self.send_json(start_job(
+                user["name"], f"Tạo bài theo bài mẫu, {count} ảnh", studio.create_from_reference,
+                paths, reference, choice(body, "space", studio.SPACES),
+                choice(body, "angle", [*studio.ANGLES, "mixed"]), text(body, "topic", studio.MAX_TOPIC),
+                count, user["name"], text(body, "source_url", 2000)), 202)
         elif method == "GET" and (found := re.fullmatch(r"/api/pdfs/(\w+)/([\w.-]+)", path)):
             self.send(200, pdf.image_path(*found.groups(), user["name"]).read_bytes(), "image/jpeg",
                       headers=(("Cache-Control", "private, max-age=3600"),))

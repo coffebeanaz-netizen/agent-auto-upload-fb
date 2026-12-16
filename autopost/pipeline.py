@@ -66,12 +66,16 @@ def create_draft(source, source_url="", count=4):
                       {"source_url": source_url, "brief": brief})
 
 
-def save_draft(message, image_prompts, meta):
-    """Tạo ảnh rồi lưu bản nháp. Lỗi từ ảnh thứ hai trở đi vẫn giữ các ảnh đã tạo."""
+def save_draft(message, image_prompts, meta, references=()):
+    """Tạo ảnh rồi lưu bản nháp. Lỗi từ ảnh thứ hai trở đi vẫn giữ các ảnh đã tạo.
+
+    `references`: ảnh (bytes) chỉ dùng làm mẫu phong cách, lần lượt cho từng ảnh.
+    """
     images, warning = [], ""
-    for prompt in image_prompts:
+    for i, prompt in enumerate(image_prompts):
         try:
-            images.append(gemini.generate_image(prompt))
+            images.append(gemini.generate_image(prompt, references[i % len(references)])
+                          if references else gemini.generate_image(prompt))
         except RuntimeError as e:
             if not images:
                 raise

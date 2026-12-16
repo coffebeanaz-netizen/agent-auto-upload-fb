@@ -1,20 +1,21 @@
 # Báo cáo dự án Auto Post Agent
 
-Cập nhật: 17/12/2026. Dành cho phiên làm việc sau: đọc file này trước, rồi đọc [README](../README.md).
+Cập nhật: 17/12/2026. Dành cho phiên làm việc sau: đọc file này trước, rồi đọc [README](../README.md). Nhật ký thay đổi: [NHAT_KY_17-12-2026.md](NHAT_KY_17-12-2026.md).
 
 ## 1. Tóm tắt
 
 Công cụ nội bộ tạo bài viết và ảnh bằng Gemini, cho quản trị viên duyệt, rồi đăng lên Page Facebook
-**KHÓI Architects**. Người dùng dự kiến: 10-20 người. Người dùng trao đổi bằng tiếng Việt.
+**KHÓI Architects**. Tên trên giao diện: **KHOIARC Studio** (logo gốc `logo.jpg`, bản cho web trong `autopost/static/`). Người dùng dự kiến: 10-20 người. Người dùng trao đổi bằng tiếng Việt.
 
-**Tình trạng:** các chức năng ở mục 2 đã chạy được. 16/16 test đạt (chạy lại ngày 17/12/2026, sau khi sửa lỗi Python crash ở mục 9).
+**Tình trạng:** các chức năng ở mục 2 đã chạy được. 19/19 test đạt (17/12/2026).
 
 ## 2. Chức năng đã có
 
 | Chức năng | Ghi chú |
 |---|---|
 | Tạo bài và ảnh mới | 6 phong cách, mỗi phong cách gồm kiểu ảnh và văn phong; 7 góc nhìn; 7 loại không gian; 1-10 ảnh |
-| Từ bài tham khảo | Dán phần chữ, AI học giọng điệu và bố cục rồi viết bài mới, tạo ảnh mới |
+| Từ bài tham khảo | Dán link website (tự lấy chữ và ảnh) hoặc dán chữ và tải ảnh chụp màn hình. AI học giọng văn và phong cách thiết kế (màu, vật liệu, ánh sáng), viết bài mới. Nano Banana nhận tối đa 4 ảnh mẫu làm tham khảo phong cách, được dặn tạo bố cục và thiết kế khác. Link Facebook/Instagram bị từ chối |
+| Tìm bài tham khảo | Trong tab "Từ bài tham khảo". **Tìm trên web**: Gemini + Google Search (`gemini.search`, tool `google_search`; link trả về là link chuyển hướng `vertexaisearch`, được mở để lấy link thật), hiện tối đa 8 trang, mỗi trang 4 ảnh, chọn một trang để học phong cách. **Tìm ảnh được phép dùng**: Openverse (CC0, CC BY, CC BY-SA; khách không đăng ký tối đa 20 kết quả/lần), giữ nguyên ảnh, cuối bài chỉ một dòng "Ảnh minh họa: tác giả (CC BY …)" cho ảnh CC BY (bắt buộc theo giấy phép; ảnh CC0 không ghi), sửa nhẹ bằng Đổi màu/Đổi góc |
 | Từ ảnh trong PDF | Tách ảnh từ PDF của người dùng, chọn 1-10 ảnh, AI xem ảnh và viết bài |
 | Đổi góc nhìn | Tạo thêm ảnh từ một ảnh trong bản nháp, giữ ảnh cũ |
 | Đổi màu, vật liệu | Như trên, chọn phần cần đổi (tường, sàn, ghế...) và nhập màu hoặc vật liệu |
@@ -52,7 +53,8 @@ runtime\python\python.exe -m unittest    # chạy test
 | `autopost/facebook.py` | Đọc bài, tải ảnh, đăng bài qua Graph API |
 | `autopost/pipeline.py` | Tạo, lưu và đăng bản nháp; kiểm tra trùng câu chữ |
 | `autopost/studio.py` | Phong cách, góc nhìn, prompt và nghiệp vụ của web |
-| `autopost/pdf.py` | Tách ảnh từ PDF |
+| `autopost/pdf.py` | Tách ảnh từ PDF; thư mục tạm `data/uploads/` dùng chung cho ảnh mẫu |
+| `autopost/scrape.py` | Đọc chữ và ảnh từ link website công khai; chặn địa chỉ mạng nội bộ và Facebook |
 | `autopost/auth.py` | Tài khoản, phiên đăng nhập |
 | `autopost/web.py` | Máy chủ HTTP, API, hàng đợi (3 yêu cầu Gemini cùng lúc, mỗi người tối đa 2) |
 | `autopost/static/` | Giao diện HTML, CSS, JavaScript thuần |
@@ -93,12 +95,14 @@ Link website (`chatgpt.site`) nằm trong `BRAND_INFO`. Ngày 17/12 đã xóa m�
 
 - **Chỉ đăng khi người dùng xác nhận.** Hệ thống chỉ đăng đúng phiên bản mà người duyệt đã xem.
 - **Không tự đăng lại khi lỗi**, để tránh bài bị trùng.
+- Ảnh mẫu của bên khác chỉ làm tham khảo phong cách (prompt `STYLE_REF_RULES` trong `studio.py`). Không đổi thành "vẽ lại giống ảnh gốc". Người dùng phải tick xác nhận trước khi gửi ảnh mẫu.
+- Chỉ ảnh có giấy phép cho phép dùng thương mại và chỉnh sửa (chế độ "Tìm ảnh được phép dùng") mới được giữ nguyên hoặc sửa nhẹ rồi đăng, và bài phải ghi nguồn, không nói như công trình của KHÓI. Ảnh từ "Tìm trên web" chỉ để học phong cách.
 - **Không lấy ảnh hay bài của bên khác để sửa nhẹ rồi đăng lại.** Người dùng từng yêu cầu dán link bài của
   đối thủ để làm việc này; yêu cầu đã bị từ chối và được thay bằng tab "Từ bài tham khảo" (chỉ học văn phong)
   và tab PDF (ảnh của chính người dùng).
 - Ảnh AI, phối cảnh 3D và ảnh đã chỉnh bằng AI đều có dòng ghi chú trong bài.
 - AI không được bịa giá, số liệu, ưu đãi, vật liệu hay công trình đã hoàn thành.
-- Mỗi lần tạo hoặc đổi ảnh đều tốn phí. Test tự động không tốn phí.
+- Mỗi lần tìm trên web tốn phí Gemini và lượt Google Search (5.000 lượt miễn phí/tháng, sau đó khoảng 14 USD/1.000 lượt). Mỗi lần tạo hoặc đổi ảnh đều tốn phí. Test tự động không tốn phí.
 
 ## 7. Bài viết hiện có
 
@@ -129,7 +133,6 @@ Link website (`chatgpt.site`) nằm trong `BRAND_INFO`. Ngày 17/12 đã xóa m�
   cũ vẫn còn trên GitHub**. Cần chuyển repo sang Private, rồi xóa khỏi lịch sử (viết lại lịch sử và force
   push) hoặc tạo repo mới. Nên đổi mật khẩu các tài khoản trong web. `.env` chưa từng bị commit.
 - Sao lưu riêng `data/`, `.env` và `runtime/`, vì git không lưu các mục này.
-- Prompt phong cách `luxury` trong `autopost/studio.py` tự mâu thuẫn: vừa có "fireplace wall", vừa có "no fireplace".
 - Thay token Facebook bằng token từ app chỉ có quyền quản lý Trang. Token hiện tại kèm quyền quảng cáo,
   WhatsApp và tin nhắn.
 - Tạo lại `.env.example` hoặc sửa README cho khớp.

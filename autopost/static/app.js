@@ -18,10 +18,11 @@ function h(tag, props = {}, ...children) {
 
 async function api(path, body) {
   let res;
+  const type = body instanceof Blob ? body.type || "application/pdf" : "application/json";
   try {
     res = await fetch("/api/" + path, body === undefined ? {} : {
       method: "POST", body: body instanceof Blob ? body : JSON.stringify(body),
-      headers: { "Content-Type": body instanceof Blob ? "application/pdf" : "application/json", "X-AutoPost": "1" },
+      headers: { "Content-Type": type, "X-AutoPost": "1" },
     });
   } catch {
     throw new Error("Không kết nối được máy chủ.");
@@ -75,10 +76,11 @@ const when = (name) => `${name.slice(9, 11)}:${name.slice(11, 13)}, ${name.slice
 function loginView(setup) {
   const button = h("button", { class: "btn primary" }, setup ? "Tạo tài khoản" : "Đăng nhập");
   const form = h("form", { class: "panel stack" },
-    h("div", {}, h("h1", {}, setup ? "Tạo quản trị viên" : "Xưởng bài viết"),
+    h("img", { class: "login-logo", src: "/logo.jpg", alt: "KHÓI Architecture Studio" }),
+    h("div", { class: "login-title" }, h("h1", {}, setup ? "Tạo quản trị viên" : "KHOIARC Studio"),
       h("p", { class: "muted" }, setup
         ? "Đây là tài khoản đầu tiên, có quyền duyệt bài và thêm thành viên."
-        : "Đăng nhập để tạo và duyệt bài.")),
+        : "Hệ thống nội dung của KHÓI Architects. Đăng nhập để tạo và duyệt bài.")),
     h("label", { class: "field" }, "Tên đăng nhập",
       h("input", { type: "text", name: "name", autocomplete: "username", required: true, maxLength: 30 })),
     h("label", { class: "field" }, "Mật khẩu",
@@ -160,6 +162,175 @@ function pdfView() {
   };
   draw();
   return [head("Tạo bài viết", "Dùng ảnh công trình hoặc phối cảnh của bạn, AI viết bài theo ảnh."), createTabs(), form];
+}
+
+const MAX_REFS = 4;
+
+function refView() {
+  const o = state.options;
+  const ref = state.ref || (state.ref = { id: "", images: [], picked: [], url: "" });
+  const textBox = h("textarea", { name: "reference", rows: 9, required: true, minLength: 50, maxLength: 10000,
+    placeholder: "Dán phần chữ của bài mẫu, hoặc lấy tự động từ link website ở trên" });
+  const grid = h("div", { class: "picks" });
+  const status = h("p", { class: "muted small" });
+  const draw = () => {
+    status.textContent = ref.images.length
+      ? `Có ${ref.images.length} ảnh, đã chọn ${ref.picked.length}/${MAX_REFS} ảnh làm mẫu phong cách.`
+      : "Chưa có ảnh mẫu. Có thể chỉ học văn phong từ phần chữ.";
+    grid.replaceChildren(...ref.images.map((file, i) => {
+      const order = ref.picked.indexOf(file) + 1;
+      return h("button", { type: "button", class: "pick", "aria-pressed": String(order > 0), "aria-label": "Ảnh mẫu " + (i + 1), onclick: () => {
+        if (order) ref.picked.splice(order - 1, 1);
+        else if (ref.picked.length < MAX_REFS) ref.picked.push(file);
+        else toast(`Chọn tối đa ${MAX_REFS} ảnh mẫu.`);
+        draw();
+        grid.children[i].focus();
+      } }, h("img", { src: `/api/pdfs/${ref.id}/${file}`, alt: "", loading: "lazy" }), order > 0 && h("b", {}, order));
+    }));
+  };
+  const url = h("input", { type: "url", value: ref.url, placeholder: "https://… (website, blog; không nhận link Facebook)" });
+  const fetchBtn = h("button", { type: "button", class: "btn" }, "Lấy bài");
+  fetchBtn.onclick = () => act(fetchBtn, "Đang đọc trang…", async () => {
+    const data = await api("refs/url", { url: url.value });
+    Object.assign(ref, { id: data.id, images: data.images, picked: data.images.slice(0, MAX_REFS), url: url.value });
+    if (data.text) textBox.value = data.text;
+    toast(`Đã lấy ${data.text.length} ký tự và ${data.images.length} ảnh.`);
+    draw();
+  });
+  const file = h("input", { type: "file", accept: "image/jpeg,image/png", multiple: true, onchange: async () => {
+    file.disabled = true;
+    for (const chosen of file.files) {
+      if (chosen.size > 15 * 1024 * 1024) { toast(chosen.name + ": lớn hơn 15 MB."); continue; }
+      try {
+        const data = await api("refs/image" + (ref.id ? "?id=" + ref.id : ""), chosen);
+        const added = data.images.filter((n) => !ref.images.includes(n));
+        Object.assign(ref, { id: data.id, images: data.images });
+        for (const n of added) if (ref.picked.length < MAX_REFS) ref.picked.push(n);
+      } catch (e) { toast(chosen.name + ": " + e.message); }
+    }
+    file.value = "";
+    file.disabled = false;
+    draw();
+  } });
+  const useResult = (search, r) => {
+    Object.assign(ref, { id: search.id, images: r.images, picked: r.images.slice(0, MAX_REFS), url: r.url });
+    textBox.value = r.text;
+    url.value = r.url;
+    draw();
+    textBox.scrollIntoView({ behavior: "smooth", block: "center" });
+    toast("Đã chọn bài mẫu. Kiểm tra phần chữ, ảnh rồi bấm Tạo bản nháp.");
+  };
+  const searchPanel = searchBox(useResult);
+  const button = h("button", { class: "btn primary" }, "Tạo bản nháp");
+  const form = h("form", { class: "create" },
+    h("div", { class: "stack" },
+      searchPanel,
+      h("div", { class: "panel stack" },
+        h("label", { class: "field" }, "Link bài mẫu (không bắt buộc)", h("div", { class: "row" }, url, fetchBtn)),
+        h("label", { class: "field" }, "Phần chữ của bài mẫu", textBox),
+        h("p", { class: "muted small" }, "AI học giọng điệu và bố cục rồi viết bài mới. Câu chữ của bài gốc không được dùng lại.")),
+      h("div", { class: "panel stack" },
+        h("label", { class: "field" }, "Ảnh mẫu (ảnh chụp màn hình bài Facebook, JPG/PNG)", file),
+        status, grid,
+        h("p", { class: "muted small" }, "AI học bảng màu, vật liệu, ánh sáng của ảnh mẫu rồi tạo thiết kế mới với bố cục khác. Ảnh mẫu không được đăng.")),
+      h("fieldset", { class: "panel" }, h("legend", {}, "Góc nhìn của ảnh"),
+        chips("angle", [{ id: "mixed", name: "Kết hợp nhiều góc" }, ...o.angles], "mixed"))),
+    h("div", { class: "panel stack sticky" },
+      h("label", { class: "field" }, "Không gian",
+        h("select", { name: "space" }, o.spaces.map((s) => h("option", { value: s.id }, s.name)))),
+      h("label", { class: "field" }, "Số ảnh",
+        h("select", { name: "count" }, Array.from({ length: o.max_images }, (_, i) =>
+          h("option", { value: i + 1, selected: i === 3 }, `${i + 1} ảnh`)))),
+      h("label", { class: "field" }, "Ý chính của bài",
+        h("textarea", { name: "topic", rows: 4, maxLength: 1500, placeholder: "Để trống thì theo chủ đề của bài mẫu" })),
+      h("label", { class: "check" }, h("input", { type: "checkbox", name: "ack" }),
+        "Ảnh mẫu chỉ để tham khảo phong cách, ảnh mới phải là thiết kế khác"),
+      button,
+      h("p", { class: "muted small" }, "Mỗi ảnh tính phí Gemini. Bài chỉ được đăng sau khi quản trị viên duyệt.")));
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    act(button, "Đang gửi…", async () => {
+      const data = Object.fromEntries(new FormData(form));
+      if (ref.picked.length && !data.ack) throw new Error("Hãy tick ô xác nhận ảnh mẫu chỉ để tham khảo phong cách.");
+      await api("refs/draft", { id: ref.id, images: ref.picked, reference: data.reference, space: data.space,
+        angle: data.angle, topic: data.topic, count: Number(data.count), ack: !!data.ack, source_url: ref.url });
+      toast("Đã nhận yêu cầu. Bài sẽ nằm trong mục Chờ duyệt.");
+      await poll();
+    });
+  };
+  draw();
+  return [head("Tạo bài viết", "Học văn phong và phong cách thiết kế của một bài mẫu, rồi viết bài mới và tạo ảnh mới."), createTabs(), form];
+}
+
+// Ô tìm kiếm: tìm trên web (học phong cách) hoặc tìm ảnh được phép dùng (giữ nguyên ảnh).
+function searchBox(useResult) {
+  const o = state.options;
+  const s = state.search || (state.search = { mode: "web", query: "", data: null, picked: [] });
+  const query = h("input", { type: "text", value: s.query, maxLength: 300,
+    placeholder: "Ví dụ: nhà phố hiện đại 3 tầng gỗ óc chó ánh sáng ấm" });
+  const out = h("div", { class: "stack" });
+  const webBtn = h("button", { type: "button", class: "btn primary" }, "Tìm trên web");
+  const freeBtn = h("button", { type: "button", class: "btn" }, "Tìm ảnh được phép dùng");
+  const run = (btn, mode) => act(btn, "Đang tìm…", async () => {
+    s.query = query.value;
+    out.replaceChildren(h("p", { class: "muted small" }, "Đang tìm và tải ảnh, có thể mất 20-60 giây…"));
+    try {
+      s.data = await api("refs/search", { query: query.value, mode });
+      s.mode = mode;
+      s.picked = [];
+    } finally { draw(); }
+  });
+  webBtn.onclick = () => run(webBtn, "web");
+  freeBtn.onclick = () => run(freeBtn, "free");
+  query.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); webBtn.click(); } };
+  const thumb = (id, file) => h("img", { src: `/api/pdfs/${id}/${file}`, alt: "", loading: "lazy" });
+  const draw = () => {
+    const d = s.data;
+    if (!d) { out.replaceChildren(); return; }
+    if (s.mode === "web") {
+      out.replaceChildren(
+        h("p", { class: "muted small" }, d.results.length ? `Tìm thấy ${d.results.length} trang. Chọn một trang để học văn phong và phong cách; ảnh mới sẽ là thiết kế khác.` : "Không đọc được trang nào. Hãy thử từ khóa khác."),
+        ...d.results.map((r) => h("div", { class: "result" },
+          h("div", { class: "result-head" },
+            h("div", {}, h("b", {}, r.title), h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "small" }, new URL(r.url).hostname)),
+            h("button", { type: "button", class: "btn", onclick: () => useResult(d, r) }, "Dùng bài này")),
+          r.images.length ? h("div", { class: "thumbs" }, r.images.map((f) => thumb(d.id, f)))
+            : h("p", { class: "muted small" }, "Trang này không có ảnh đủ lớn, chỉ học được văn phong."))));
+      return;
+    }
+    const grid = h("div", { class: "picks" }, d.items.map((it, i) => {
+      const order = s.picked.indexOf(it.image) + 1;
+      return h("div", { class: "free" },
+        h("button", { type: "button", class: "pick", "aria-pressed": String(order > 0), "aria-label": "Ảnh " + (i + 1), onclick: () => {
+          if (order) s.picked.splice(order - 1, 1);
+          else if (s.picked.length < o.max_images) s.picked.push(it.image);
+          else toast(`Mỗi bài tối đa ${o.max_images} ảnh.`);
+          draw();
+        } }, thumb(d.id, it.image), order > 0 && h("b", {}, order)),
+        h("p", { class: "credit" }, [it.creator, it.license].filter(Boolean).join(" · "), " ",
+          h("a", { href: it.source, target: "_blank", rel: "noopener noreferrer" }, "Nguồn")));
+    }));
+    const style = h("select", {}, o.styles.map((st) => h("option", { value: st.id }, `${st.name}: ${st.voice_name.toLowerCase()}`)));
+    const topic = h("textarea", { rows: 3, maxLength: 1500, placeholder: "Ý chính của bài (không bắt buộc)" });
+    const go = h("button", { type: "button", class: "btn primary", disabled: !s.picked.length }, `Viết bài, giữ nguyên ${s.picked.length || ""} ảnh`);
+    go.onclick = () => act(go, "Đang gửi…", async () => {
+      await api("licensed/draft", { id: d.id, images: s.picked, style: style.value, topic: topic.value });
+      toast("Đã nhận yêu cầu. Bài sẽ nằm trong mục Chờ duyệt.");
+      await poll();
+    });
+    out.replaceChildren(
+      h("p", { class: "muted small" }, d.items.length
+        ? `Từ khóa: "${d.keywords}". ${d.items.length} ảnh có giấy phép Creative Commons cho phép dùng thương mại và chỉnh sửa. Nguồn ảnh được ghi bằng một dòng ngắn cuối bài (ảnh CC0 không cần).`
+        : `Không có ảnh phù hợp cho "${d.keywords}". Hãy thử từ khóa khác.`),
+      grid,
+      d.items.length > 0 && h("div", { class: "stack free-form" },
+        h("label", { class: "field" }, "Văn phong", style), topic, go,
+        h("p", { class: "muted small" }, "Muốn sửa nhẹ ảnh: mở bài ở mục Chờ duyệt, dùng Đổi màu, vật liệu hoặc Đổi góc nhìn.")));
+  };
+  draw();
+  return h("div", { class: "panel stack" },
+    h("h2", {}, "Tìm bài tham khảo"),
+    h("div", { class: "row" }, query, webBtn, freeBtn), out);
 }
 
 function createView(reference) {
@@ -422,7 +593,7 @@ async function render() {
     draftView.dirty = null;
     view = route.startsWith("#/draft/") ? await draftView(route.slice(8))
       : route === "#/review" ? listView(false) : route === "#/published" ? listView(true)
-      : route === "#/members" && isAdmin() ? await membersView() : route === "#/pdf" ? pdfView() : createView(route === "#/reference");
+      : route === "#/members" && isAdmin() ? await membersView() : route === "#/pdf" ? pdfView() : route === "#/reference" ? refView() : createView(false);
   } catch (e) {
     view = [h("div", { class: "panel empty" }, h("p", {}, e.message), h("a", { href: "#/review" }, "Về danh sách chờ duyệt"))];
   }
@@ -440,10 +611,14 @@ async function start() {
   if (!location.hash) history.replaceState(null, "", "#/create");
   $("#app").replaceChildren(h("div", { class: "shell" },
     h("aside", { class: "side" },
-      h("div", { class: "brand" }, "Xưởng bài viết", h("span", {}, state.options.page)),
+      h("a", { class: "brand", href: "#/create" }, h("img", { src: "/logo-mark.jpg", alt: "" }),
+        h("div", {}, h("b", {}, "KHOIARC"), h("span", {}, "Studio"))),
+      h("p", { class: "side-label" }, "Nội dung"),
       h("nav", { id: "nav", style: "display: contents" }),
-      h("div", { class: "who" }, h("div", {}, state.user.name),
-        h("button", { onclick: async () => { await api("logout", {}); state.user = state.pdf = null; start(); } }, "Đăng xuất"))),
+      h("div", { class: "who" }, h("div", { class: "avatar" }, state.user.name.slice(0, 1).toUpperCase()),
+        h("div", { class: "who-name" }, h("b", {}, state.user.name),
+          h("span", {}, (isAdmin() ? "Quản trị viên" : "Người viết bài") + " · " + state.options.page)),
+        h("button", { onclick: async () => { await api("logout", {}); state.user = state.pdf = state.ref = state.search = null; start(); } }, "Đăng xuất"))),
     h("main", {}, h("div", { id: "jobs", class: "jobs" }), h("div", { id: "view" }))));
   await load();
   await poll();

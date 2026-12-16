@@ -38,11 +38,12 @@ class WebTest(unittest.TestCase):
             auth.save_user(name, PASSWORD, role)
         self.cookies = {n: self.login(n) for n in ("sep", "nhanvien", "khac")}
 
-    def raw(self, path, body=None, cookie="", header=True):
+    def raw(self, path, body=None, cookie="", header=True, ctype=None):
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.server.server_port}{path}",
             body if body is None or isinstance(body, bytes) else json.dumps(body).encode(),
-            {"Cookie": cookie, **({"X-AutoPost": "1"} if header else {})})
+            {"Cookie": cookie, **({"X-AutoPost": "1"} if header else {}),
+             **({"Content-Type": ctype} if ctype else {})})
         try:
             with urllib.request.urlopen(req, timeout=10) as res:
                 return res.status, res.read(), res.headers
@@ -184,6 +185,99 @@ class WebTest(unittest.TestCase):
             self.call("nhanvien", path + "/angle", {"image": "image-01.jpg", "angle": "low"})
             self.assertEqual(self.wait("nhanvien")["status"], "done")
         self.assertIn("chỉnh sửa bằng AI", self.call("nhanvien", path)[1]["message"])
+
+    @unittest.skipUnless(Image, "cần pillow")
+    def test_reference_post_learns_style_from_images(self):
+        def jpeg(color, size=(800, 600)):
+            out = io.BytesIO()
+            Image.new("RGB", size, color).save(out, "JPEG")
+            return out.getvalue()
+        cookie = self.cookies["nhanvien"]
+        upload = lambda q, data, ct="image/jpeg", c=cookie: json.loads(
+            self.raw("/api/refs/image" + q, data, c, ctype=ct)[1])
+        self.assertIn("error", upload("", jpeg("red", (100, 100))))  # ảnh quá nhỏ
+        self.assertIn("error", upload("", b"x", "application/pdf"))
+        first = upload("", jpeg("red"))
+        both = upload("?id=" + first["id"], jpeg("blue"))
+        self.assertEqual((both["id"], both["images"]), (first["id"], ["photo-001.jpg", "photo-002.jpg"]))
+        self.assertIn("error", upload("?id=" + first["id"], jpeg("green"), c=self.cookies["khac"]))
+
+        source = " ".join(f"từ{i}" for i in range(40))
+        body = {"id": first["id"], "images": ["photo-002.jpg"], "reference": source, "space": "living",
+                "angle": "mixed", "topic": "", "count": 2, "ack": True, "source_url": ""}
+        self.assertEqual(self.call("nhanvien", "/api/refs/draft", {**body, "ack": False})[0], 400)
+        self.assertEqual(self.call("khac", "/api/refs/draft", body)[0], 404)
+        brief = {"topic": "nhà", "tone": "ấm", "design": "warm walnut and linen"}
+        post = {"message": "Bài theo mẫu", "image_prompts": ["room one", "room two"]}
+        with patch.object(gemini, "generate_json", side_effect=[brief, post]) as gen, \
+                patch.object(gemini, "generate_image", return_value=(b"img", "image/jpeg")) as image:
+            self.assertEqual(self.call("nhanvien", "/api/refs/draft", body)[0], 202)
+            job = self.wait("nhanvien")
+        self.assertEqual(job["status"], "done", job)
+        blue = (config.DRAFTS.parent / "uploads" / first["id"] / "photo-002.jpg").read_bytes()
+        self.assertEqual(gen.call_args_list[0].args[1], [(blue, "image/jpeg")])
+        self.assertNotIn(source, gen.call_args_list[1].args[0])  # bước viết chỉ thấy brief
+        prompt, ref = image.call_args.args
+        self.assertEqual(ref, blue)
+        self.assertIn("warm walnut and linen", prompt)
+        self.assertIn("different layout", prompt)
+        draft = self.call("sep", "/api/drafts/" + job["draft"])[1]
+        self.assertEqual((draft["style"], len(draft["images"])), ("theo bài mẫu", 2))
+
+    @unittest.skipUnless(Image, "cần pillow")
+    def test_search_web_and_licensed_images(self):
+        from autopost import scrape
+
+        def jpeg(color):
+            out = io.BytesIO()
+            Image.new("RGB", (800, 600), color).save(out, "JPEG")
+            return out.getvalue()
+        pages = {"https://a.example/1": ("Bài A", "chữ " * 30, ["https://a.example/x.jpg"], "https://a.example/1"),
+                 "https://b.example/2": ("Bài B", "", [], "https://b.example/2")}
+        answer = '{"results": [{"url": "https://a.example/1", "title": "A"}, {"url": "https://www.facebook.com/p"}]}'
+        with patch.object(gemini, "search", return_value=(answer, ["https://b.example/2"])), \
+                patch.object(scrape, "read_page", side_effect=lambda u: pages[u]), \
+                patch.object(scrape, "_download", return_value=(jpeg("red"), "", "")):
+            status, data = self.call("nhanvien", "/api/refs/search", {"query": "nhà phố", "mode": "web"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual([r["url"] for r in data["results"]], ["https://a.example/1"])  # bỏ Facebook, trang rỗng
+        self.assertEqual(data["results"][0]["images"], ["photo-001.jpg"])
+
+        openverse = json.dumps({"results": [
+            {"url": "https://img.example/1.jpg", "license": "by", "license_version": "4.0",
+             "creator": "An", "attribution": "Nhà, An, CC BY 4.0", "foreign_landing_url": "https://img.example/p1"},
+            {"url": "https://img.example/2.jpg", "license": "cc0", "creator": "Bình",
+             "foreign_landing_url": "https://img.example/p2"}]}).encode()
+        def fake(url, limit, kinds):
+            return (openverse if "openverse" in url else jpeg("blue" if "1.jpg" in url else "green")), "", url
+        with patch.object(gemini, "generate_json", return_value={"q": "modern house"}), \
+                patch.object(scrape, "_download", side_effect=fake):
+            status, data = self.call("nhanvien", "/api/refs/search", {"query": "nhà phố", "mode": "free"})
+        self.assertEqual((status, data["keywords"], len(data["items"])), (200, "modern house", 2))
+        names = [i["image"] for i in data["items"]]
+        body = {"id": data["id"], "images": names[::-1], "style": "modern", "topic": ""}
+        self.assertEqual(self.call("khac", "/api/licensed/draft", body)[0], 404)
+        with patch.object(gemini, "generate_json", return_value={"message": "Bài ý tưởng"}):
+            self.call("nhanvien", "/api/licensed/draft", body)
+            job = self.wait("nhanvien")
+        self.assertEqual(job["status"], "done", job)
+        message = self.call("sep", "/api/drafts/" + job["draft"])[1]["message"]
+        self.assertNotIn("Bình", message)  # CC0 không cần ghi tác giả
+        self.assertTrue(message.endswith("Ảnh minh họa: An (CC BY 4.0)"), message)
+
+    def test_reference_url_rules(self):
+        from autopost import scrape
+        for url in ("ftp://a.com/x", "https://www.facebook.com/abc/posts/1", "http://127.0.0.1:8000/",
+                    "http://localhost/", "http://192.168.1.10/"):
+            with self.assertRaises(ValueError, msg=url):
+                scrape.check_url(url)
+        page = scrape._Page("https://site.example/bai/")
+        page.feed('<html><head><title>T</title><meta property="og:image" content="/a.jpg"></head>'
+                  '<body><nav><p>menu</p></nav><article><h1>Nhà phố</h1><p>Đoạn <b>một</b>.</p>'
+                  '<img data-src="b.png"><script>x()</script></article></body></html>')
+        self.assertEqual(page.title, "T")
+        self.assertEqual(page.parts, ["Nhà phố", "Đoạn một."])
+        self.assertEqual(page.images, ["https://site.example/a.jpg", "https://site.example/bai/b.png"])
 
     def test_request_protections(self):
         cookie = self.cookies["sep"]

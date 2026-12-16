@@ -48,6 +48,19 @@ def generate_json(prompt, images=()):
         raise RuntimeError(f"Gemini không trả JSON hợp lệ: {text[:300]}") from e
 
 
+def search(prompt):
+    """Hỏi Gemini có dùng Google Search. Trả về (chữ, danh sách link nguồn được trích)."""
+    response = _call({
+        "model": config.get("GEMINI_TEXT_MODEL", "gemini-3.8-flash"),
+        "input": prompt,
+        "tools": [{"type": "google_search"}],
+    })
+    blocks = _blocks(response, "text")
+    urls = [a["url"] for b in blocks for a in b.get("annotations", [])
+            if a.get("type") == "url_citation" and a.get("url")]
+    return "".join(b["text"] for b in blocks), urls
+
+
 def generate_image(prompt, image=None, image_mime="image/jpeg"):
     """Trả về (bytes, mime_type). `image` chỉ dùng để đổi góc nhìn ảnh trong bản nháp."""
     content = [{"type": "text", "text": prompt}]
