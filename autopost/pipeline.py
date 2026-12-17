@@ -2,9 +2,10 @@
 import json
 import os
 import re
+import time
 from datetime import datetime
 
-from . import config, facebook, gemini
+from . import brandkit, config, facebook, gemini
 
 MAX_IMAGES = 10
 MIMES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
@@ -66,29 +67,47 @@ def create_draft(source, source_url="", count=4):
                       {"source_url": source_url, "brief": brief})
 
 
-def save_draft(message, image_prompts, meta, references=()):
+CHAIN_RULES = ("The attached image shows this SAME project. Keep exactly the same architecture, layout, "
+               "materials, colours, furniture and lighting mood, as if photographed in the same shoot. "
+               "Only the camera position and framing change as described.")
+
+
+def save_draft(message, image_prompts, meta, references=(), chain=False, seed=None):
     """Tạo ảnh rồi lưu bản nháp. Lỗi từ ảnh thứ hai trở đi vẫn giữ các ảnh đã tạo.
 
     `references`: ảnh (bytes) chỉ dùng làm mẫu phong cách, lần lượt cho từng ảnh.
+    `chain`: bộ ảnh nhất quán, ảnh đầu làm mẫu cho các ảnh sau (cùng một công trình).
+    `seed`: (bytes, mime) ảnh mẫu có sẵn cho mọi ảnh, dùng cho bài dạng chuỗi.
     """
     images, warning = [], ""
     for i, prompt in enumerate(image_prompts):
         try:
-            images.append(gemini.generate_image(prompt, references[i % len(references)])
-                          if references else gemini.generate_image(prompt))
+            if references:
+                images.append(gemini.generate_image(prompt, references[i % len(references)]))
+            elif chain and (seed or images):
+                images.append(gemini.generate_image(f"{prompt} {CHAIN_RULES}", *(seed or images[0])))
+            else:
+                images.append(gemini.generate_image(prompt))
         except RuntimeError as e:
             if not images:
                 raise
             warning = f"Chỉ tạo được {len(images)}/{len(image_prompts)} ảnh. {e}"
             break
     return write_draft(f"{message}\n\n{IMAGE_NOTE}", images,
-                       {**meta, "image_prompts": image_prompts, "warning": warning})
+                       {**meta, "image_prompts": image_prompts, "warning": warning, "consistent": chain})
 
 
 def write_draft(message, images, meta):
     """Lưu bài viết và các ảnh (bytes, mime_type) thành bản nháp."""
-    folder = config.DRAFTS / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    folder.mkdir(parents=True)
+    message = brandkit.finish(message)
+    config.DRAFTS.mkdir(parents=True, exist_ok=True)
+    while True:  # đồng hồ Windows thô: hai bài tạo liền nhau có thể trùng tên, thử lại
+        folder = config.DRAFTS / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        try:
+            folder.mkdir()
+            break
+        except FileExistsError:
+            time.sleep(0.001)
     (folder / "message.txt").write_text(message, encoding="utf-8")
     for i, (image, mime) in enumerate(images, 1):
         suffix = "png" if mime == "image/png" else "jpg"
@@ -97,7 +116,7 @@ def write_draft(message, images, meta):
     return folder
 
 
-def publish_draft(name):
+def publish_draft(name, scheduled=None):
     folder = config.DRAFTS / name
     if folder.parent != config.DRAFTS or not (folder / "meta.json").is_file():
         raise RuntimeError(f"Không tìm thấy bản nháp: {name}")
@@ -114,8 +133,10 @@ def publish_draft(name):
     # Ghi trước khi đăng: nếu mất mạng giữa chừng sẽ không lỡ đăng hai lần.
     meta["status"] = "publishing"
     _save(folder, meta)
-    result = facebook.publish_post(message, photo_ids)
-    meta.update(status="published", result=result)
+    result = facebook.publish_post(message, photo_ids, scheduled)
+    meta.update(status="scheduled" if scheduled else "published", result=result)
+    if scheduled:
+        meta["scheduled_at"] = datetime.fromtimestamp(scheduled).isoformat(timespec="minutes")
     _save(folder, meta)
     return result
 

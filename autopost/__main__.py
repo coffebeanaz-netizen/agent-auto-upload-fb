@@ -21,12 +21,24 @@ def main():
     web = commands.add_parser("web", help="mở giao diện web")
     web.add_argument("--host", default="127.0.0.1", help="0.0.0.0 để máy khác trong mạng truy cập")
     web.add_argument("--port", type=int, default=8000)
+    adduser = commands.add_parser("adduser", help="tạo tài khoản hoặc đặt lại mật khẩu (dùng trên server)")
+    adduser.add_argument("name")
+    adduser.add_argument("--role", choices=("admin", "editor"), default="admin")
     args = parser.parse_args()
     config.load_env()
     try:
         if args.command == "web":
             from .web import serve
             serve(args.host, args.port)
+            return
+        if args.command == "adduser":
+            import getpass
+            from . import auth
+            password = getpass.getpass("Mật khẩu (ít nhất 8 ký tự): ")
+            if password != getpass.getpass("Nhập lại mật khẩu: "):
+                sys.exit("Hai lần nhập không khớp.")
+            auth.save_user(args.name.lower(), password, args.role)
+            print(f"Đã lưu tài khoản {args.name.lower()} ({args.role}).")
             return
         if args.command == "publish":
             print("Đã đăng:", pipeline.publish_draft(args.name))
@@ -41,7 +53,7 @@ def main():
             folder = pipeline.create_draft(post["message"], post.get("permalink_url", ""),
                                            args.images)
             print("Bản nháp:", folder)
-    except (RuntimeError, OSError) as e:
+    except (RuntimeError, OSError, ValueError) as e:
         sys.exit(f"Lỗi: {e}")
 
 

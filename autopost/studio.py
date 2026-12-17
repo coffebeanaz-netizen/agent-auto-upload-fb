@@ -7,7 +7,7 @@ import shutil
 import threading
 from collections import defaultdict
 
-from . import config, gemini, pipeline
+from . import brandkit, config, content, gemini, pipeline
 
 # Mỗi phong cách quyết định cả hình ảnh lẫn giọng văn. Thêm phong cách mới ngay tại đây.
 STYLES = {
@@ -81,6 +81,7 @@ Văn phong bắt buộc: {voice}
 Bảng giá: {price}
 Không gian: {space}
 Ý chính người dùng muốn nói: {topic}
+{extra}
 Dài khoảng 120-180 từ, dễ đọc trên điện thoại. Không chép nguyên văn nguồn nào.
 Nếu có bảng giá, dẫn dắt tới giá một cách tự nhiên theo đúng văn phong, rồi ghi nguyên văn
 bảng giá trên một dòng riêng trước phần liên hệ. Không thêm "chỉ từ", "ưu đãi" hay mức giá khác.
@@ -139,7 +140,8 @@ class Conflict(RuntimeError):
     """Bản nháp đã đổi hoặc không còn ở trạng thái cho phép thao tác."""
 
 
-def create_post(style, space, angle, topic, count, author, reference=""):
+def create_post(style, space, angle, topic, count, author, reference="", consistent=False,
+                template="", seed=None, series=None):
     """Viết bài và tạo ảnh mới. `reference` chỉ để học văn phong, không tới bước viết."""
     s, price = STYLES[style], os.environ.get("PRICE_INFO", "")
     brand, voice = os.environ.get("BRAND_INFO", ""), s["voice"]
@@ -150,7 +152,8 @@ def create_post(style, space, angle, topic, count, author, reference=""):
     prompt = POST_PROMPT.format(
         brand=brand or "(chưa có)", style=s["name"], voice=voice,
         price=price or "(không có, không nhắc đến giá)",
-        space=SPACES[space], topic=topic or "(tự chọn góc nhìn phù hợp)", count=count)
+        space=SPACES[space], topic=topic or "(tự chọn góc nhìn phù hợp)", count=count,
+        extra=content.extra_rules(template, series))
     for _ in range(3):
         data = gemini.generate_json(prompt)
         if not pipeline.overlaps(reference, str(data.get("message")), ignore=f"{brand} {price}"):
@@ -164,7 +167,10 @@ def create_post(style, space, angle, topic, count, author, reference=""):
     angles = MIXED if angle == "mixed" else [angle]
     full = [f"{p} Style: {s['image']}. Camera: {ANGLES[angles[i % len(angles)]][1]}. {IMAGE_RULES}"
             for i, p in enumerate(prompts)]
-    return pipeline.save_draft(message, full, {"style": style, "author": author}).name
+    meta = {"style": style, "author": author, "template": template}
+    if series:
+        meta["series"] = series
+    return pipeline.save_draft(message, full, meta, chain=consistent or bool(seed), seed=seed).name
 
 
 def create_from_reference(paths, reference, space, angle, topic, count, author, source_url=""):
@@ -181,7 +187,8 @@ def create_from_reference(paths, reference, space, angle, topic, count, author, 
     prompt = POST_PROMPT.format(
         brand=brand or "(chưa có)", style="theo bài mẫu", voice=json.dumps(brief, ensure_ascii=False),
         price=price or "(không có, không nhắc đến giá)",
-        space=SPACES[space], topic=topic or "(tự chọn góc nhìn phù hợp)", count=count)
+        space=SPACES[space], topic=topic or "(tự chọn góc nhìn phù hợp)", count=count,
+        extra=content.extra_rules())
     for _ in range(3):
         data = gemini.generate_json(prompt)
         if not pipeline.overlaps(reference, str(data.get("message")), ignore=f"{brand} {price}"):
@@ -217,7 +224,7 @@ Chỉ trả về một JSON object với khóa "message": nội dung bài đăng
 def create_from_licensed(paths, credits, style, topic, author):
     """Viết bài với ảnh có giấy phép cho phép dùng lại. Ảnh giữ nguyên, cuối bài ghi nguồn."""
     images, price = [(p.read_bytes(), "image/jpeg") for p in paths], os.environ.get("PRICE_INFO", "")
-    data = gemini.generate_json(LICENSED_PROMPT.format(
+    data = gemini.generate_json(brandkit.prompt_rules() + "\n" + LICENSED_PROMPT.format(
         brand=os.environ.get("BRAND_INFO") or "(chưa có)", voice=STYLES[style]["voice"],
         price=price or "(không có, không nhắc đến giá)", topic=topic or "(không có)"), images)
     if not data.get("message"):
@@ -231,6 +238,66 @@ def create_from_licensed(paths, credits, style, topic, author):
                                                   "source": "licensed", "credits": credits}).name
 
 
+BEFORE_AFTER_IMAGE = (
+    "Redesign this exact space as a finished, professionally designed {space}. Keep the same room shape, "
+    "walls, window and door positions and the same camera position and framing, so it reads as a "
+    "before and after of the same place. Style: {style}. {rules}")
+BEFORE_AFTER_PROMPT = """Viết một bài Facebook tiếng Việt dạng "trước và sau".
+Ảnh 1 là hiện trạng (ảnh thật của khách hoặc công trình), ảnh 2 là phương án thiết kế ý tưởng do AI dựng.
+Không nói ảnh 2 là công trình đã thi công xong. Nói rõ đây là phương án ý tưởng.
+Phân tích hiện trạng có vấn đề gì (ánh sáng, bố trí, vật liệu) và phương án cải thiện thế nào, cụ thể.
+Thông tin thương hiệu: {brand}
+Phong cách: {style}. Văn phong: {voice}
+Không gian: {space}
+Bảng giá: {price}
+Thông tin người dùng cung cấp: {topic}
+Dài khoảng 120-180 từ, mở đầu gây tò mò, kết bằng lời mời nhắn tin để được tư vấn phương án cho nhà mình.
+Không bịa số liệu, ưu đãi, địa điểm. Nếu có bảng giá, ghi nguyên văn trên một dòng riêng.
+Chỉ trả về JSON object với khóa "message" (gồm cả hashtag) và "title" (tiêu đề ngắn dưới 60 ký tự)."""
+BEFORE_AFTER_NOTE = "(Ảnh \"Sau\" là phối cảnh ý tưởng do AI dựng từ ảnh hiện trạng)"
+
+
+def create_before_after(path, style, space, topic, author):
+    """Ảnh hiện trạng -> AI dựng phương án -> ghép ảnh so sánh và viết bài."""
+    from . import brand
+    before, price, s = path.read_bytes(), os.environ.get("PRICE_INFO", ""), STYLES[style]
+    after, mime = gemini.generate_image(BEFORE_AFTER_IMAGE.format(
+        space=SPACES[space], style=s["image"], rules=IMAGE_RULES), before)
+    data = gemini.generate_json(brandkit.prompt_rules() + "\n" + BEFORE_AFTER_PROMPT.format(
+        brand=os.environ.get("BRAND_INFO") or "(chưa có)", style=s["name"], voice=s["voice"],
+        space=SPACES[space], price=price or "(không có, không nhắc đến giá)", topic=topic or "(không có)"),
+        [(before, "image/jpeg"), (after, mime)])
+    if not data.get("message"):
+        raise RuntimeError("Gemini trả kết quả chưa đầy đủ. Hãy thử lại.")
+    message = f"{_with_price(data['message'], price)}\n\n{BEFORE_AFTER_NOTE}"
+    images = [(brand.compare(before, after, str(data.get("title") or "")), "image/jpeg"),
+              (after, mime), (before, "image/jpeg")]
+    return pipeline.write_draft(message, images, {"style": style, "author": author,
+                                                  "source": "before_after"}).name
+
+
+def save_channels(name, channels):
+    with _locks[name]:
+        folder = _folder(name)
+        (folder / "channels.json").write_text(json.dumps(channels, ensure_ascii=False, indent=2), encoding="utf-8")
+    return name
+
+
+def add_cover(name, image, title, subtitle):
+    """Thêm ảnh bìa có tiêu đề lớn, tự xếp lên đầu bài (carousel)."""
+    from . import brand
+    source = check_can_add_image(name, image)
+    if not brand.clean_title(title):
+        raise ValueError("Hãy nhập tiêu đề cho ảnh bìa.")
+    data = brand.cover(source.read_bytes(), title, subtitle)
+    with _locks[name]:
+        check_can_add_image(name, image)
+        used = {f.stem for f in _images(source.parent)}
+        stem = next(f"00-bia{i or ''}" for i in range(100) if f"00-bia{i or ''}" not in used)
+        (source.parent / f"{stem}.jpg").write_bytes(data)
+    return name
+
+
 def _with_price(message, price):
     return message if not price or price in message else f"{message}\n\n{price}"
 
@@ -238,7 +305,7 @@ def _with_price(message, price):
 def create_from_photos(paths, style, kind, topic, author):
     """Viết bài dựa trên ảnh của người dùng. Ảnh được giữ nguyên."""
     images, price = [(p.read_bytes(), "image/jpeg") for p in paths], os.environ.get("PRICE_INFO", "")
-    data = gemini.generate_json(PHOTO_PROMPT.format(
+    data = gemini.generate_json(brandkit.prompt_rules() + "\n" + PHOTO_PROMPT.format(
         brand=os.environ.get("BRAND_INFO") or "(chưa có)", kind=PHOTO_KINDS[kind][0],
         voice=STYLES[style]["voice"], price=price or "(không có, không nhắc đến giá)",
         topic=topic or "(không có)"), images)
@@ -279,11 +346,17 @@ def get_draft(name):
         digest = hashlib.sha256(message.encode())
         for f in images:
             digest.update(f"|{f.name}|{f.stat().st_size}|{f.stat().st_mtime_ns}".encode())
-    return {"name": name, "message": message, "images": [f.name for f in images],
+    try:
+        channels = json.loads((folder / "channels.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        channels = None
+    return {"name": name, "message": message, "images": [f.name for f in images], "channels": channels,
             "status": meta["status"], "style": STYLES.get(meta.get("style"), {}).get("name", "")
             or ("theo bài mẫu" if meta.get("style") == "reference" else ""),
             "author": meta.get("author", ""), "approved_by": meta.get("approved_by", ""),
-            "warning": meta.get("warning", ""), "post_id": meta.get("result", {}).get("id", ""),
+            "warning": meta.get("warning", ""), "series": meta.get("series"),
+            "video": meta.get("video") if (folder / "reel.mp4").is_file() else None, "reel": meta.get("reel"), "scheduled_at": meta.get("scheduled_at", ""),
+            "post_id": meta.get("result", {}).get("id", ""),
             "revision": digest.hexdigest()}
 
 
@@ -333,6 +406,19 @@ def check_can_add_image(name, image):
         return image_path(name, image)
 
 
+def add_brand_frame(name, image, title):
+    """Thêm một ảnh 4:5 có logo và tiêu đề, giữ nguyên ảnh gốc."""
+    from . import brand
+    source = check_can_add_image(name, image)
+    data = brand.frame(source.read_bytes(), title)
+    with _locks[name]:
+        check_can_add_image(name, image)
+        used = {f.stem for f in _images(source.parent)}
+        stem = next(f"{source.stem}_khung{i or ''}" for i in range(100) if f"{source.stem}_khung{i or ''}" not in used)
+        (source.parent / f"{stem}.jpg").write_bytes(data)
+    return name
+
+
 def change_angle(name, image, angle):
     return _add_variant(name, image, ANGLE_PROMPT.format(angle=ANGLES[angle][1]))
 
@@ -359,14 +445,14 @@ def _add_variant(name, image, prompt):
     return name
 
 
-def publish(name, revision, approver):
-    """Đăng đúng phiên bản mà người duyệt đã xem."""
+def publish(name, revision, approver, scheduled=None):
+    """Đăng (hoặc hẹn giờ đăng) đúng phiên bản mà người duyệt đã xem."""
     with _locks[name]:
         folder = _editable(name)
         if get_draft(name)["revision"] != revision:
             raise Conflict("Bài vừa được người khác sửa. Hãy xem lại rồi duyệt.")
         pipeline._save(folder, {**_meta(folder), "approved_by": approver})
-        pipeline.publish_draft(name)
+        pipeline.publish_draft(name, scheduled)
 
 
 def reopen(name):

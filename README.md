@@ -1,49 +1,31 @@
-# Auto Post Agent
+# KHOIARC Studio
 
-Bài tham khảo → brief (chủ đề, văn phong) → bài viết mới + ảnh mới → bạn duyệt → đăng lên Page.
+Công cụ nội bộ của Page KHÓI Architects: tạo bài viết và ảnh bằng AI, duyệt trước khi đăng,
+lên lịch nội dung, dựng video Reels có giọng đọc, và agent chăm sóc khách hàng qua Messenger
+và bình luận. Chi tiết chức năng xem `docs/BAO_CAO.md`.
 
-Ảnh của bài nguồn không được tải về hay chỉnh sửa. Ảnh được tạo mới từ mô tả của bài viết mới.
+## Cài trên một máy mới (Windows)
 
-## Cài đặt
+1. `git clone https://github.com/coffebeanaz-netizen/agent-auto-upload-fb.git` rồi mở thư mục đó.
+2. Nhấp đúp `setup.bat`. Script tải Python 3.12, Pillow, pypdfium2 và ffmpeg vào `runtime\`
+   (có kiểm tra checksum), rồi chạy bộ test. Không cần cài Python sẵn.
+3. Chép file `.env` và thư mục `data\` từ máy cũ: trên máy cũ chạy `backup_data.bat`,
+   mang file `backups\khoiarc-....zip` sang bằng USB hoặc Drive (KHÔNG đưa lên GitHub),
+   rồi kéo file zip thả vào `restore_data.bat`.
+4. Nhấp đúp `start_web.bat` (hoặc `run_forever.bat` để tự khởi động lại khi lỗi),
+   mở http://localhost:8000.
 
-1. Cài Python 3.10 trở lên từ python.org, chọn "Add to PATH". Nếu dùng Python trong `runtime/` thì bỏ qua bước này.
-   Chức năng PDF cần thêm: `python -m pip install -r requirements.txt`.
-2. Chạy `copy .env.example .env` rồi điền:
-   - `GEMINI_API_KEY`: lấy tại Google AI Studio.
-   - `FB_PAGE_ID`, `FB_PAGE_TOKEN`: Page token có quyền `pages_manage_posts`, `pages_read_engagement`.
-   - `BRAND_INFO`: thông tin thật về thương hiệu, viết trên một dòng.
+Máy hoàn toàn mới chưa có dữ liệu thì tự tạo `.env` với các khóa: `GEMINI_API_KEY`,
+`FB_PAGE_ID`, `FB_PAGE_TOKEN`, `BRAND_INFO` (xem bảng biến môi trường trong `docs/BAO_CAO.md`).
+Lần đầu mở web trên chính máy đó để tạo quản trị viên.
 
-## Sử dụng
-
-```
-python -m autopost draft --page TEN_PAGE --count 3
-python -m autopost draft --file bai_tham_khao.txt --images 6
-python -m autopost publish 20261216-213000-123456
-```
-
-Bản nháp nằm ở `data/drafts/`. Có thể sửa `message.txt` trước khi đăng.
-
-Mỗi bài có 4 ảnh, đổi bằng `--images` (1-10). Khi đăng, module lấy mọi ảnh JPG/PNG trong thư mục
-bản nháp theo thứ tự tên, nên có thể thêm, thay hoặc xóa ảnh. Nếu dùng ảnh công trình thật,
-hãy xóa dòng "(Hình ảnh minh họa ý tưởng)" trong `message.txt`.
-
-`--page` dùng Graph API. Page bạn không quản lý cần quyền Page Public Content Access
-do Meta duyệt. Khi chưa có quyền, hãy dán nội dung vào file và dùng `--file`.
+Truy cập từ xa qua Cloudflare Tunnel: xem `docs/TRIEN_KHAI.md`.
 
 ## Test
 
-`python -m unittest`
+`runtime\python\python.exe -m unittest`
 
-## Giao diện web
+## Lưu ý
 
-Nhấp đúp `start_web.bat`, rồi mở http://localhost:8000. Lần đầu, hãy mở trên chính máy này để
-tạo quản trị viên, sau đó thêm thành viên ở mục "Thành viên".
-
-Để máy khác trong mạng nội bộ truy cập: `start_web.bat --host 0.0.0.0`, rồi mở
-`http://<IP-máy-chủ>:8000`. Kết nối này không mã hóa, không mở cổng này ra Internet.
-
-- Người viết bài: tạo bài, sửa và đổi góc ảnh trong bài của mình.
-- Quản trị viên: sửa mọi bài, duyệt đăng, quản lý thành viên.
-
-Phong cách ảnh và văn phong nằm ở `STYLES`, góc nhìn ở `ANGLES` trong `autopost/studio.py`.
-Tài khoản và bài viết nằm trong `data/`, nên sao lưu thư mục này.
+- `.env`, `data\`, `runtime\`, `backups\` không nằm trong git. Repo đang công khai, đừng commit chúng.
+- Chỉ để MỘT máy chạy server với cùng Page token. Hai máy cùng chạy thì agent trả lời khách hai lần.

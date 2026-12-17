@@ -61,13 +61,12 @@ def search(prompt):
     return "".join(b["text"] for b in blocks), urls
 
 
-def generate_image(prompt, image=None, image_mime="image/jpeg"):
-    """Trả về (bytes, mime_type). `image` chỉ dùng để đổi góc nhìn ảnh trong bản nháp."""
+def generate_image(prompt, image=None, image_mime="image/jpeg", extra=()):
+    """Trả về (bytes, mime_type). `image`: ảnh mẫu chính; `extra`: thêm ảnh mẫu (bytes, mime)."""
     content = [{"type": "text", "text": prompt}]
     output = {"type": "image", "mime_type": "image/jpeg"}
-    if image:
-        content.append({"type": "image", "mime_type": image_mime,
-                        "data": base64.b64encode(image).decode()})
+    for data, mime in ([(image, image_mime)] if image else []) + list(extra):
+        content.append({"type": "image", "mime_type": mime, "data": base64.b64encode(data).decode()})
     else:
         output["aspect_ratio"] = "1:1"
     response = _call({
@@ -79,3 +78,37 @@ def generate_image(prompt, image=None, image_mime="image/jpeg"):
     if not images:
         raise RuntimeError("Gemini không trả về ảnh (có thể prompt bị chặn).")
     return base64.b64decode(images[0]["data"]), images[0].get("mime_type", "image/jpeg")
+
+
+TTS_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+def speak(text, voice="Kore", style=""):
+    """Đọc thành giọng nói. Trả về bytes WAV (24 kHz, mono)."""
+    body = {"contents": [{"parts": [{"text": f"{style}\n{text}" if style else text}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {
+                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    headers = {"x-goog-api-key": config.get("GEMINI_API_KEY"), "Content-Type": "application/json"}
+    url = TTS_URL.format(model=config.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"))
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            response = request_json(url, json.dumps(body).encode(), headers)
+            break
+        except RuntimeError as e:
+            if delay is None or not ("HTTP 503" in str(e) or "HTTP 429" in str(e)):
+                raise
+            time.sleep(delay)
+    try:
+        part = response["candidates"][0]["content"]["parts"][0]["inlineData"]
+    except (KeyError, IndexError):
+        raise RuntimeError("Gemini không trả về giọng đọc. Hãy thử lại.") from None
+    data = base64.b64decode(part["data"])
+    if not data.startswith(b"RIFF"):  # PCM thô: thêm header WAV
+        import io
+        import wave
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(24000)
+            w.writeframes(data)
+        data = out.getvalue()
+    return data

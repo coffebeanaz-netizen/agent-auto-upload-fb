@@ -10,3 +10,6 @@ runtime/
 # File sinh tự động
 __pycache__/
 *.pyc
+
+# Bản sao lưu (chứa dữ liệu riêng và .env)
+backups/
