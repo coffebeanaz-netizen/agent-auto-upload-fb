@@ -13,7 +13,14 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 
 function Get-Checked($url, $file, $sha256) {
     Write-Host "  Tai $url"
-    Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        # curl hiện % và tốc độ, tự thử lại và tải tiếp phần dở khi mạng chập chờn.
+        & $curl.Source -L --fail --retry 5 --retry-delay 3 -C - --progress-bar -o $file $url
+        if ($LASTEXITCODE -ne 0) { throw "Tai that bai: $url" }
+    } else {
+        Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+    }
     $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
     if ($actual -ne $sha256.ToLower()) {
         Remove-Item $file -Force
@@ -53,16 +60,30 @@ try {
         Expand-Archive "$file.zip" -DestinationPath $site -Force
     }
 
-    # 3. ffmpeg (dựng video Reels), bản essentials của gyan.dev, được ffmpeg.org giới thiệu
+    # 3. ffmpeg (dựng video Reels): bản dựng được ffmpeg.org giới thiệu (BtbN trên GitHub, dự phòng gyan.dev)
     $ff = Join-Path $runtime "ffmpeg"
     if (Test-Path (Join-Path $ff "ffmpeg.exe")) {
         Write-Host "[3/4] ffmpeg da co, bo qua."
     } else {
         Write-Host "[3/4] Cai ffmpeg (khoang 120 MB)..."
-        $base = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-        $sha = (Invoke-WebRequest "$base.sha256" -UseBasicParsing).Content.ToString().Trim().Split(" ")[0]
         $zip = Join-Path $tmp "ffmpeg.zip"
-        Get-Checked $base $zip $sha
+        try {
+            # Nguồn chính: bản dựng BtbN trên GitHub (CDN nhanh). Mã băm lấy từ checksums.sha256 cùng bản phát hành.
+            $rel = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
+            $name = "ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
+            $sums = (Invoke-WebRequest "$rel/checksums.sha256" -UseBasicParsing).Content
+            if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+            $line = ($sums -split "`n") | Where-Object { $_ -match [regex]::Escape($name) } | Select-Object -First 1
+            if (-not $line) { throw "Khong thay $name trong checksums" }
+            Get-Checked "$rel/$name" $zip ($line.Trim() -split "\s+")[0]
+        } catch {
+            # Dự phòng: gyan.dev (chậm hơn nhiều).
+            Write-Host "  GitHub loi ($($_.Exception.Message)), chuyen sang gyan.dev..." -ForegroundColor Yellow
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            $base = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+            $sha = (Invoke-WebRequest "$base.sha256" -UseBasicParsing).Content.ToString().Trim().Split(" ")[0]
+            Get-Checked $base $zip $sha
+        }
         Expand-Archive $zip -DestinationPath (Join-Path $tmp "ff") -Force
         New-Item -ItemType Directory -Force $ff | Out-Null
         $bin = Get-ChildItem (Join-Path $tmp "ff") -Recurse -Filter ffmpeg.exe | Select-Object -First 1

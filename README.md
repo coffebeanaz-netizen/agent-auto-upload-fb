@@ -19,7 +19,8 @@ Máy hoàn toàn mới chưa có dữ liệu thì tự tạo `.env` với các k
 `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `BRAND_INFO` (xem bảng biến môi trường trong `docs/BAO_CAO.md`).
 Lần đầu mở web trên chính máy đó để tạo quản trị viên.
 
-Truy cập từ xa qua Cloudflare Tunnel: xem `docs/TRIEN_KHAI.md`.
+Truy cập từ xa: dùng ngrok (`tunnel_ngrok.bat`, hướng dẫn trong `docs/CHAY_BANG_NGROK.md`)
+hoặc Cloudflare Tunnel (`docs/TRIEN_KHAI.md`).
 
 ## Test
 

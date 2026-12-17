@@ -30,6 +30,21 @@ Cài xong, đóng PowerShell rồi mở lại.
 
 Link này **đổi mỗi lần chạy** và tắt cửa sổ là mất. Chỉ dùng để thử.
 
+## 3C. Link cố định miễn phí bằng ngrok (không cần tên miền)
+Hướng dẫn đầy đủ và cách sửa lỗi: `docs/CHAY_BANG_NGROK.md`.
+
+1. Cài: `winget install Ngrok.Ngrok`, rồi mở lại cửa sổ dòng lệnh.
+2. Tạo tài khoản miễn phí ở https://dashboard.ngrok.com/signup.
+3. Vào **Your Authtoken**, chép lệnh `ngrok config add-authtoken ...` và chạy trong cửa sổ dòng lệnh (chỉ một lần).
+   Token là bí mật: không dán vào chat hay vào tài liệu.
+4. Vào **Domains**, lấy địa chỉ miễn phí dạng `xxx.ngrok-free.app`.
+5. Mở `.env`, thêm dòng `NGROK_DOMAIN=xxx.ngrok-free.app`.
+6. Chạy server (`start_web.bat` hoặc `run_forever.bat`), rồi nhấp đúp `tunnel_ngrok.bat`.
+   Trang ở `https://xxx.ngrok-free.app`, địa chỉ không đổi giữa các lần chạy.
+
+Lần đầu mở bằng trình duyệt, ngrok hiện trang cảnh báo, bấm **Visit Site** để vào. Gói miễn phí giới hạn lượng truy cập
+mỗi tháng, đủ cho vài nhân viên dùng.
+
 ## 3B. Dùng lâu dài với tên miền riêng
 1. **Mua tên miền**, ví dụ `khoiarc.vn` hoặc `khoiarc.com`.
 2. **Đưa tên miền vào Cloudflare:**
@@ -108,7 +123,7 @@ Khi đã dùng Task Scheduler thì **không mở thêm `start_web.bat`**. Hai se
 4. Trên máy mới: kéo file zip thả vào `restore_data.bat`. Nếu đã có `data\` hoặc `.env`, bản cũ được
    đổi tên thành `*.truoc-khoi-phuc-<thời gian>` chứ không bị xóa.
 5. `winget install Cloudflare.cloudflared` (mở lại cửa sổ dòng lệnh sau khi cài).
-6. Chạy `run_forever.bat`, rồi `tunnel_quick.bat` (mục 3A) hoặc tunnel tên miền riêng (mục 3B:
+6. Chạy `run_forever.bat`, rồi `tunnel_ngrok.bat` (mục 3C, cần cài ngrok và lưu token trên máy mới), hoặc `tunnel_quick.bat` (mục 3A) hoặc tunnel tên miền riêng (mục 3B:
    chép thêm thư mục `%USERPROFILE%\.cloudflared` từ máy cũ).
 
 Quan trọng: chỉ để một máy chạy server. Nếu máy cũ vẫn chạy, agent trên hai máy sẽ cùng trả lời
