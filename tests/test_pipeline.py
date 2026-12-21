@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +78,33 @@ class PipelineTest(unittest.TestCase):
                 pipeline.publish_draft(folder.name)
         with self.assertRaisesRegex(RuntimeError, "publishing"):
             pipeline.publish_draft(folder.name)
+
+    def test_generated_image_metadata_is_stripped(self):
+        jfif = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x01,\x01,\x00\x00"
+        c2pa = b"JP\x00\x01jumdc2pa-google-ai"
+        app11 = b"\xff\xeb" + struct.pack(">H", len(c2pa) + 2) + c2pa
+        exif = b"\xff\xe1\x00\x0cExif\x00\x00test"
+        comment = b"\xff\xfe\x00\x0bgenerated"
+        body = b"\xff\xdb\x00\x04\x00\x01\xff\xda\x00\x08\x01\x01\x00\x00?\x00\xab\xcd\xff\xd9"
+        raw_jpg = b"\xff\xd8" + jfif + app11 + exif + comment + body
+        reply = output("image", data=base64.b64encode(raw_jpg).decode(), mime_type="image/jpeg")
+        with patch.object(gemini, "request_json", return_value=reply):
+            cleaned, mime = gemini.generate_image("a house")
+        self.assertEqual(mime, "image/jpeg")
+        self.assertEqual(cleaned, b"\xff\xd8" + jfif + body)
+        self.assertNotIn(b"c2pa", cleaned)
+        self.assertNotIn(b"Exif", cleaned)
+
+        def chunk(kind, payload):
+            return struct.pack(">I", len(payload)) + kind + payload + b"\x00\x00\x00\x00"
+
+        ihdr = chunk(b"IHDR", b"\x00" * 13)
+        caBX = chunk(b"caBX", b"jumdc2pa")
+        text = chunk(b"tEXt", b"Software\x00Gemini")
+        idat = chunk(b"IDAT", b"\x78\x9c\x03\x00\x00\x00\x00\x01")
+        iend = chunk(b"IEND", b"")
+        raw_png = b"\x89PNG\r\n\x1a\n" + ihdr + caBX + text + idat + iend
+        self.assertEqual(gemini.strip_metadata(raw_png), b"\x89PNG\r\n\x1a\n" + ihdr + idat + iend)
 
 
 if __name__ == "__main__":

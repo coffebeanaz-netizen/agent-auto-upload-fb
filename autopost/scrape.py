@@ -138,12 +138,13 @@ def _pillow():
         raise RuntimeError("Máy chủ thiếu thư viện xử lý ảnh. Xem phần cài đặt trong README.") from None
 
 
-def save_image(folder, data):
+def save_image(folder, data, min_side=MIN_SIDE):
     """Kiểm tra ảnh, thu nhỏ, lưu JPEG `photo-NNN.jpg`. Trả về tên file, hoặc None nếu ảnh quá nhỏ."""
+    from PIL import ImageOps
     Image = _pillow()
     try:
-        image = Image.open(io.BytesIO(data))
-        if min(image.size) < MIN_SIDE or image.width * image.height > 80_000_000:
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        if min(image.size) < min_side or image.width * image.height > 80_000_000:
             return None
         image = image.convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError):

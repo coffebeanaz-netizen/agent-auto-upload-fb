@@ -414,6 +414,25 @@ class Handler(BaseHTTPRequestHandler):
                 user["name"], f"Viết bài từ PDF, {len(paths)} ảnh", studio.create_from_photos, paths,
                 choice(body, "style", studio.STYLES), choice(body, "kind", studio.PHOTO_KINDS),
                 text(body, "topic", studio.MAX_TOPIC), user["name"]), 202)
+        elif (method, path) == ("POST", "/api/rebrand/draft"):
+            names = body.get("images")
+            if (not isinstance(names, list) or not 1 <= len(names) <= pipeline.MAX_IMAGES
+                    or not all(isinstance(n, str) for n in names) or len(set(names)) != len(names)):
+                raise ValueError(f"Hãy dán hoặc tải lên từ 1 đến {pipeline.MAX_IMAGES} ảnh.")
+            if body.get("owned") is not True:
+                raise ValueError("Hãy xác nhận đây là ảnh của bạn hoặc bạn có quyền sử dụng.")
+            upload = text(body, "id", 32)
+            paths = [pdf.image_path(upload, n, user["name"]) for n in names]
+            style = choice(body, "style", studio.STYLES) if body.get("style") else "modern"
+            kind = choice(body, "kind", studio.PHOTO_KINDS) if body.get("kind") else "photo"
+            remove_old = body.get("remove_old", True) is True
+            logo_hint = text(body, "logo_hint", 200)
+            custom_message = text(body, "message", studio.MAX_MESSAGE)
+            topic = text(body, "topic", studio.MAX_TOPIC)
+            label = f"Gỡ logo & tạo bài ({len(paths)} ảnh)" if remove_old else f"Tạo bài từ ảnh đã dán ({len(paths)} ảnh)"
+            self.send_json(start_job(
+                user["name"], label, studio.create_cleaned_post, paths, style, kind,
+                topic, custom_message, remove_old, logo_hint, user["name"]), 202)
         elif (method, path) == ("POST", "/api/refs/url"):
             url = text(body, "url", 2000)
             title, content, urls, _ = scrape.read_page(url)
@@ -762,6 +781,17 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "cover":
             studio.add_cover(name, text(body, "image", 100), text(body, "title", 200),
                              text(body, "subtitle", 200))
+        elif action == "rebrand":
+            image = text(body, "image", 100)
+            studio.image_path(name, image)
+            replace = body.get("replace", True) is True
+            if not replace:
+                studio.check_can_add_image(name, image)
+            logo_hint = text(body, "logo_hint", 200)
+            self.send_json(start_job(
+                user["name"], "Gỡ logo trên ảnh", studio.clean_draft_image,
+                name, image, logo_hint, replace), 202)
+            return
         elif action == "remove":
             studio.delete_image(name, text(body, "image", 100))
         elif action == "delete":

@@ -9,7 +9,8 @@ from . import brandkit, config, db, facebook, gemini
 
 # ---------- Mẫu bài ----------
 TEMPLATES = {
-    "": ("Tự do", ""),
+    "": ("Tiếp cận bằng giá (mặc định)", ""),
+    "free": ("Tự do", ""),
     "tips": ("Kiến thức, mẹo", "Dạng bài kiến thức: mở bằng một vấn đề người làm nhà hay gặp, đưa 3-5 mẹo cụ thể "
              "có đánh số, mỗi mẹo một câu giải thích vì sao. Kết bằng lời mời nhắn tin để được tư vấn riêng."),
     "mistakes": ("Sai lầm thường gặp", "Dạng \"N sai lầm khi ...\": mở bằng hậu quả của sai lầm, liệt kê 3-5 sai lầm "
@@ -34,6 +35,44 @@ def customer_questions(limit=12):
     except Exception:
         return []
     return [r["last_message"][:200] for r in found]
+
+
+PRICE_LED = """Cách viết: TIẾP CẬN KHÁCH BẰNG GIÁ. Khi mâu thuẫn với văn phong hay giọng văn, ưu tiên cấu trúc này;
+văn phong chỉ ảnh hưởng cách chọn từ. Viết như người tư vấn nói chuyện với khách: câu ngắn, từ đời thường, vào thẳng
+việc; không dùng từ hoa mỹ kiểu "kiến tạo", "thổi hồn", "lời giải trọn vẹn", "hoàn mỹ", "đẳng cấp". Bố cục, các phần cách nhau một dòng trống:
+1. Tiêu đề một dòng VIẾT HOA, mở bằng 1 emoji: loại công trình + phong cách + "CHỈ" + mức giá
+   (ví dụ dạng "... CHỈ 100K/M²").
+2. 2-3 câu tạo thế đối lập về giá, đây là điểm nhấn của cả bài: muốn làm loại công trình này, khách thường nghĩ phải trả
+   phí thiết kế cao; thay vì vậy, ở {self_name} chỉ cần đúng mức giá trong bảng giá. Phải có đủ hai vế "thay vì / tưởng phải..."
+   và "chỉ ...", đổi cách nói mỗi bài. {market}
+3. Một câu dẫn kiểu "Chỉ với [mức giá], {customer} vẫn có:", tiếp theo là 3-5 dòng bắt đầu bằng ✅, mỗi dòng một ý ngắn.
+   {offer}
+   Bảng giá chỉ là giá thiết kế: không đưa thi công, vật tư hay nội thất vào danh sách ✅ này. Nếu nhắc thi công thì
+   để ở câu mời liên hệ và nói rõ báo giá riêng.
+   Ít nhất một dòng tả đặc điểm thiết kế cụ thể của chính không gian trong bài (màu, vật liệu, ánh sáng, bố trí).
+4. Một dòng 🎯 "Dành cho:" nêu nhóm khách hợp với công trình trong bài.
+5. Một dòng 💰 chép nguyên văn bảng giá.
+6. Lời mời 📩 cụ thể, dễ làm (gửi mặt bằng hoặc ảnh hiện trạng để được báo giá), kèm số điện thoại nếu phần liên hệ
+   không do hệ thống tự thêm.
+Loại công trình, phong cách, chi tiết phải theo đúng không gian/ảnh của bài này. Mỗi bài đổi tiêu đề và cách mở đầu.
+Trong tiêu đề và thân bài được viết gọn mức giá (100.000đ thành 100K) nhưng con số, đơn vị và phạm vi (giá thiết kế,
+không phải giá thi công) phải đúng bảng giá. Không thêm "chỉ từ", giá gốc, phần trăm giảm, hạn chót, quà tặng nếu
+thông tin trên không có. Không nêu tên hay chê đơn vị khác."""
+PRICE_SOFT = """Nếu có bảng giá, dẫn dắt tới giá một cách tự nhiên theo đúng văn phong, rồi ghi nguyên văn
+bảng giá trên một dòng riêng trước phần liên hệ. Không thêm "chỉ từ", "ưu đãi" hay mức giá khác."""
+
+
+def price_rules(price, soft=False):
+    """Cách đưa giá vào bài. Mặc định lấy giá làm điểm mở đầu; `soft` khi bài đã có bố cục riêng."""
+    if soft or not price:
+        return PRICE_SOFT
+    kit = brandkit.load()
+    offer = ("Lấy từ quyền lợi có thật của gói, không thêm hạng mục khác: " + "; ".join(kit["offer"].splitlines())
+             if kit["offer"] else "Chưa có danh sách hạng mục của gói: chỉ nêu việc thiết kế kiến trúc, nội thất "
+             "và điểm hay của thiết kế, không hứa số bản vẽ, phối cảnh, hồ sơ hay quà tặng.")
+    market = (f"Mức phí cao để đối lập: {kit['market_price']}. Dùng đúng con số này, không đổi." if kit["market_price"]
+              else "Chưa có số liệu giá thị trường: chỉ nói phí cao, tốn kém bằng lời, không tự đưa ra con số.")
+    return PRICE_LED.format(customer=kit["customer_name"], self_name=kit["self_name"], offer=offer, market=market)
 
 
 def extra_rules(template="", series=None):

@@ -1,6 +1,7 @@
 """Gọi Gemini Interactions API để sinh chữ và ảnh."""
 import base64
 import json
+import struct
 import time
 
 from . import config
@@ -61,13 +62,71 @@ def search(prompt):
     return "".join(b["text"] for b in blocks), urls
 
 
-def generate_image(prompt, image=None, image_mime="image/jpeg", extra=()):
+_PNG_KEEP = {b"IHDR", b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT", b"pHYs", b"IDAT", b"IEND"}
+
+
+def strip_metadata(data):
+    """Loại bỏ C2PA/JUMBF, EXIF, XMP và comment khỏi ảnh JPEG/PNG mà không giải mã lại điểm ảnh."""
+    if data.startswith(b"\xff\xd8"):
+        out, i = bytearray(b"\xff\xd8"), 2
+        while i < len(data) - 1:
+            if data[i] != 0xff:
+                return data
+            while i < len(data) and data[i] == 0xff:
+                i += 1
+            if i >= len(data):
+                return data
+            m = data[i]
+            i += 1
+            if m == 0xd9:
+                out += b"\xff\xd9"
+                return bytes(out)
+            if m == 0xda:  # từ SOS là luồng dữ liệu ảnh nén tới hết file
+                out += b"\xff\xda" + data[i:]
+                return bytes(out)
+            if m == 0x01 or 0xd0 <= m <= 0xd7:
+                out += bytes((0xff, m))
+                continue
+            if i + 2 > len(data):
+                return data
+            length = struct.unpack(">H", data[i:i + 2])[0]
+            if length < 2 or i + length > len(data):
+                return data
+            seg = data[i:i + length]
+            i += length
+            if (not (0xe0 <= m <= 0xef or m == 0xfe)
+                    or (m == 0xe0 and seg[2:7] in (b"JFIF\x00", b"JFXX\x00"))
+                    or (m == 0xe2 and seg[2:14] == b"ICC_PROFILE\x00")
+                    or (m == 0xee and seg[2:7] == b"Adobe")):
+                out += bytes((0xff, m)) + seg
+        return bytes(out)
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        out, i = bytearray(b"\x89PNG\r\n\x1a\n"), 8
+        while i + 12 <= len(data):
+            length = struct.unpack(">I", data[i:i + 4])[0]
+            end = i + 12 + length
+            if end > len(data):
+                return data
+            kind = data[i + 4:i + 8]
+            if kind in _PNG_KEEP:
+                out += data[i:end]
+            i = end
+            if kind == b"IEND":
+                return bytes(out)
+        return data
+    return data
+
+
+def generate_image(prompt, image=None, image_mime="image/jpeg", extra=(), aspect_ratio=None):
     """Trả về (bytes, mime_type). `image`: ảnh mẫu chính; `extra`: thêm ảnh mẫu (bytes, mime)."""
     content = [{"type": "text", "text": prompt}]
     output = {"type": "image", "mime_type": "image/jpeg"}
-    for data, mime in ([(image, image_mime)] if image else []) + list(extra):
+    refs = ([(image, image_mime)] if image else []) + list(extra)
+    for data, mime in refs:
         content.append({"type": "image", "mime_type": mime, "data": base64.b64encode(data).decode()})
-    else:
+    if aspect_ratio:
+        output["aspect_ratio"] = aspect_ratio
+    elif not refs:
         output["aspect_ratio"] = "1:1"
     response = _call({
         "model": config.get("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3"),
@@ -76,8 +135,10 @@ def generate_image(prompt, image=None, image_mime="image/jpeg", extra=()):
     })
     images = _blocks(response, "image")
     if not images:
-        raise RuntimeError("Gemini không trả về ảnh (có thể prompt bị chặn).")
-    return base64.b64decode(images[0]["data"]), images[0].get("mime_type", "image/jpeg")
+        texts = "".join(b.get("text", "") for b in _blocks(response, "text")).strip()
+        detail = f" ({texts[:180]})" if texts else ""
+        raise RuntimeError(f"Gemini không trả về ảnh{detail}.")
+    return strip_metadata(base64.b64decode(images[0]["data"])), images[0].get("mime_type", "image/jpeg")
 
 
 TTS_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"

@@ -126,12 +126,184 @@ function loginView(setup) {
   $("#app").replaceChildren(h("div", { class: "login" }, hero, side));
 }
 
-const CREATE_TABS = [["#/create", "Tạo bài và ảnh mới"], ["#/before-after", "Trước – sau"], ["#/series", "Chuỗi bài"], ["#/reference", "Từ bài tham khảo"], ["#/pdf", "Từ ảnh trong PDF"]];
+const CREATE_TABS = [["#/create", "Tạo bài và ảnh mới"], ["#/paste", "Dán ảnh & gỡ logo"], ["#/before-after", "Trước – sau"], ["#/series", "Chuỗi bài"], ["#/reference", "Từ bài tham khảo"], ["#/pdf", "Từ ảnh trong PDF"]];
 const onCreatePage = () => CREATE_TABS.some(([href]) => href === location.hash);
 
 function createTabs() {
   return h("nav", { class: "tabs", "aria-label": "Cách tạo bài" },
     CREATE_TABS.map(([href, label]) => h("a", { href, class: location.hash === href ? "on" : "" }, label)));
+}
+
+function pasteRebrandView() {
+  const o = state.options;
+  const rb = state.rebrand ||= { id: "", all: [], images: [], remove_old: true, logo_hint: "", write_mode: "ai", message: "", topic: "" };
+  const limit = o.max_images || 10;
+  const countEl = h("span", { class: "muted small" });
+  const uploadNote = h("p", { class: "muted small" });
+  const list = h("div", { class: "photo-grid sortable" });
+  const button = h("button", { class: "btn primary" }, "Gỡ logo & tạo bài đăng");
+
+  const draw = () => {
+    countEl.textContent = `Đã có ${rb.images.length}/${limit} ảnh · số trên ảnh là thứ tự đăng Facebook`;
+    button.disabled = !rb.images.length;
+    list.replaceChildren(...rb.images.map((f, i) => h("div", { class: "photo on" },
+      h("a", { href: `/api/pdfs/${rb.id}/${f}`, target: "_blank", title: "Xem ảnh gốc" },
+        h("img", { src: `/api/pdfs/${rb.id}/${f}`, alt: "Ảnh " + (i + 1) })),
+      h("span", { class: "check" }, i + 1),
+      h("div", { class: "photo-tools" },
+        h("button", { type: "button", title: "Sang trái", disabled: i === 0, onclick: () => { [rb.images[i - 1], rb.images[i]] = [rb.images[i], rb.images[i - 1]]; draw(); } }, "←"),
+        h("button", { type: "button", title: "Sang phải", disabled: i === rb.images.length - 1, onclick: () => { [rb.images[i + 1], rb.images[i]] = [rb.images[i], rb.images[i + 1]]; draw(); } }, "→"),
+        h("button", { type: "button", title: "Bỏ ảnh", onclick: () => { rb.images.splice(i, 1); draw(); } }, "✕")))));
+  };
+
+  let busyCount = 0;
+  const addFiles = async (files) => {
+    const valid = [...files].filter((f) => f && f.type && f.type.startsWith("image/"));
+    if (!valid.length) { toast("Không tìm thấy ảnh hợp lệ trong clipboard hoặc file vừa chọn."); return; }
+    for (const chosen of valid) {
+      if (rb.images.length >= limit) { toast(`Mỗi bài tối đa ${limit} ảnh.`); break; }
+      if (chosen.size > 15 * 1024 * 1024) { toast((chosen.name || "Ảnh") + ": lớn hơn 15 MB."); continue; }
+      busyCount++;
+      uploadNote.textContent = `Đang tiếp nhận ảnh (${busyCount})…`;
+      try {
+        const blob = /^image\/(jpeg|png)$/.test(chosen.type) ? chosen : new Blob([await chosen.arrayBuffer()], { type: "image/png" });
+        const r = await api("refs/image" + (rb.id ? "?id=" + rb.id : ""), blob);
+        const added = r.images.filter((f) => !rb.images.includes(f) && !(rb.all || []).includes(f));
+        rb.id = r.id;
+        rb.all = r.images;
+        rb.images.push(...added);
+        draw();
+      } catch (e) {
+        toast((chosen.name || "Ảnh dán") + ": " + e.message);
+      } finally {
+        busyCount--;
+        uploadNote.textContent = busyCount ? `Đang tiếp nhận ảnh (${busyCount})…` : "";
+      }
+    }
+  };
+
+  const fileInput = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp", multiple: true, style: "display:none", onchange: async () => {
+    await addFiles([...fileInput.files]);
+    fileInput.value = "";
+  } });
+
+  const pasteArea = h("div", { class: "paste-box", tabIndex: 0, role: "region", "aria-label": "Khung dán và tải ảnh" },
+    h("div", { class: "paste-icon" }, "📋"),
+    h("b", {}, "Bấm vào khung này rồi nhấn Ctrl + V để dán lần lượt từng ảnh chụp màn hình"),
+    h("p", { class: "muted small" }, "Bạn có thể chụp màn hình (Win + Shift + S / PrtSc) và Ctrl + V liên tiếp nhiều lần như trong khung chat, hoặc kéo thả / tải nhiều ảnh cùng lúc."),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "btn", onclick: () => fileInput.click() }, "📁 Chọn nhiều ảnh từ máy")),
+    fileInput);
+
+  pasteArea.ondragover = (e) => { e.preventDefault(); pasteArea.classList.add("over"); };
+  pasteArea.ondragleave = () => pasteArea.classList.remove("over");
+  pasteArea.ondrop = async (e) => { e.preventDefault(); pasteArea.classList.remove("over"); await addFiles([...e.dataTransfer.files]); };
+
+  pasteRebrandView.onPaste = async (e) => {
+    if (location.hash !== "#/paste" || $("#dialog").open) return;
+    const tag = document.activeElement?.tagName;
+    const items = [...(e.clipboardData?.items || [])];
+    const imageFiles = items.filter((it) => it.type.startsWith("image/")).map((it) => it.getAsFile()).filter(Boolean);
+    if (!imageFiles.length) {
+      if (tag !== "INPUT" && tag !== "TEXTAREA") toast("Clipboard chưa có ảnh. Hãy chụp màn hình hoặc sao chép ảnh rồi nhấn Ctrl + V.");
+      return;
+    }
+    e.preventDefault();
+    pasteArea.classList.add("flash");
+    setTimeout(() => pasteArea.classList.remove("flash"), 350);
+    await addFiles(imageFiles);
+  };
+
+  const removeOldCheck = h("input", { type: "checkbox", name: "remove_old", checked: rb.remove_old, onchange: () => {
+    rb.remove_old = removeOldCheck.checked;
+    hintField.hidden = !rb.remove_old;
+  } });
+  const hintInput = h("input", { type: "text", name: "logo_hint", maxLength: 200, value: rb.logo_hint,
+    placeholder: "Không bắt buộc — ví dụ: logo góc dưới, dòng số điện thoại ngang ảnh", oninput: () => { rb.logo_hint = hintInput.value; } });
+  const hintField = h("label", { class: "field", hidden: !rb.remove_old }, "Gợi ý vị trí/tên logo cần gỡ (nếu muốn chỉ rõ)", hintInput);
+
+  const aiFields = h("div", { class: "stack", hidden: rb.write_mode !== "ai" },
+    h("label", { class: "field" }, "Văn phong AI viết",
+      h("select", { name: "style" }, o.styles.map((s) => h("option", { value: s.id }, `${s.name}: ${s.voice_name.toLowerCase()}`)))),
+    h("label", { class: "field" }, "Loại ảnh",
+      h("select", { name: "kind" }, o.photo_kinds.map((k) => h("option", { value: k.id }, k.name)))),
+    h("label", { class: "field" }, "Thông tin công trình / ý chính",
+      h("textarea", { name: "topic", rows: 4, maxLength: 1500, value: rb.topic, oninput: (e) => { rb.topic = e.target.value; },
+        placeholder: "Ví dụ: biệt thự hiện đại 3 tầng tại Hà Đông, hoàn thiện nội thất gỗ óc chó" })));
+
+  const manualBox = h("textarea", { name: "message", rows: 7, maxLength: 10000, value: rb.message,
+    oninput: (e) => { rb.message = e.target.value; },
+    placeholder: "Nhập sẵn nội dung bài đăng Facebook của bạn (hệ thống sẽ tự gắn thêm chữ ký & hashtag bộ nhận diện nếu chưa có)…" });
+  const manualFields = h("div", { class: "stack", hidden: rb.write_mode !== "manual" },
+    h("label", { class: "field" }, "Nội dung bài đăng", manualBox));
+
+  const modeRadios = h("div", { class: "chips" }, [
+    ["ai", "AI tự viết bài theo bộ ảnh"],
+    ["manual", "Tự nhập nội dung bài"],
+  ].map(([val, label]) => h("label", { class: "chip" },
+    h("input", { type: "radio", name: "write_mode", value: val, checked: rb.write_mode === val, onchange: () => {
+      rb.write_mode = val;
+      aiFields.hidden = val !== "ai";
+      manualFields.hidden = val !== "manual";
+    } }),
+    h("span", {}, label))));
+
+  const clearBtn = h("button", { type: "button", class: "btn", onclick: () => {
+    rb.id = ""; rb.all = []; rb.images = []; draw();
+  } }, "Xóa danh sách ảnh");
+
+  const form = h("form", { class: "create" },
+    h("div", { class: "stack" },
+      h("section", { class: "panel stack" },
+        h("div", { class: "panel-head" }, h("h2", {}, "1. Dán hoặc tải ảnh lên"), countEl),
+        pasteArea,
+        uploadNote,
+        list,
+        h("div", { class: "row" }, clearBtn)),
+      h("section", { class: "panel stack" },
+        h("h2", {}, "2. Gỡ logo / watermark cũ trong ảnh"),
+        h("label", { class: "toggle" }, removeOldCheck,
+          h("span", {}, "Tự động nhận diện và gỡ sạch logo, chữ chìm, số điện thoại trên ảnh bằng AI")),
+        hintField,
+        h("p", { class: "muted small" }, "AI chỉ vẽ bù đúng vào vùng có logo/chữ cũ và giữ nguyên 100% độ sắc nét gốc của toàn bộ bức ảnh.")),
+    ),
+    h("div", { class: "panel stack sticky" },
+      h("h2", {}, "3. Nội dung bài đăng"),
+      modeRadios,
+      aiFields,
+      manualFields,
+      h("label", { class: "check" }, h("input", { type: "checkbox", name: "owned", required: true, checked: true }),
+        "Đây là ảnh của tôi hoặc tôi có quyền sử dụng"),
+      button,
+      h("p", { class: "muted small" }, "Sau khi xử lý xong, bài và toàn bộ ảnh đã gỡ logo sẽ nằm trong mục Chờ duyệt để bạn kiểm tra lại trước khi đăng lên Facebook.")));
+
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    act(button, "Đang gửi xử lý…", async () => {
+      if (!rb.images.length) throw new Error("Hãy dán (Ctrl+V) hoặc chọn ít nhất 1 ảnh.");
+      const data = new FormData(form);
+      const isManual = rb.write_mode === "manual";
+      if (isManual && !manualBox.value.trim()) throw new Error("Hãy nhập nội dung bài đăng hoặc chuyển sang chế độ AI tự viết bài.");
+      await api("rebrand/draft", {
+        id: rb.id,
+        images: rb.images,
+        remove_old: removeOldCheck.checked,
+        logo_hint: hintInput.value,
+        style: data.get("style") || "modern",
+        kind: data.get("kind") || "photo",
+        topic: data.get("topic") || "",
+        message: isManual ? manualBox.value : "",
+        owned: data.has("owned"),
+      });
+      rb.id = ""; rb.all = []; rb.images = [];
+      draw();
+      toast("Đã nhận yêu cầu gỡ logo và tạo bài. Xem tiến độ ở thanh phía trên.");
+      await poll();
+    });
+  };
+
+  draw();
+  return [head("Dán ảnh & gỡ logo", "Dán liên tiếp nhiều ảnh chụp màn hình (Ctrl+V) hoặc tải ảnh lên — tự động gỡ sạch logo/watermark cũ và tạo bài đăng."), createTabs(), form];
 }
 
 function pdfView() {
@@ -668,6 +840,24 @@ async function draftView(name) {
           });
         }
       } }, "Ảnh bìa"),
+      h("button", { class: "btn", onclick: async (e) => {
+        const button = e.currentTarget;
+        if (!await leaveOk()) return;
+        const form = await ask("Gỡ logo / watermark cũ", h("div", { class: "stack" },
+          h("p", { class: "muted" }, "AI nhận diện và xóa sạch logo, chữ chìm, số điện thoại trên ảnh này, giữ nguyên độ sắc nét gốc."),
+          h("label", { class: "field" }, "Gợi ý vị trí logo cần gỡ (không bắt buộc)", h("input", { type: "text", name: "logo_hint", maxLength: 200, placeholder: "Ví dụ: logo ở bậc thang, số điện thoại góc dưới" })),
+          h("label", { class: "check" }, h("input", { type: "checkbox", name: "replace", checked: true }), "Ghi đè trực tiếp lên ảnh này (bỏ chọn nếu muốn giữ cả ảnh cũ)")), "Gỡ logo");
+        if (form) {
+          await act(button, "Đang gửi…", async () => {
+            await api(path + "rebrand", {
+              image: file,
+              logo_hint: form.get("logo_hint") || "",
+              replace: form.has("replace"),
+            });
+            await poll();
+          });
+        }
+      } }, "Gỡ logo"),
       d.images.length > 1 && h("button", { class: "btn danger", "aria-label": "Xóa ảnh " + (i + 1), onclick: async (e) => {
         const button = e.currentTarget;
         if (!await leaveOk()) return;
@@ -745,6 +935,10 @@ async function brandView() {
       field("tone", "Giọng văn", { max: 500, rows: 3 }, true),
       field("preferred_words", "Cụm từ nên dùng (cách nhau bằng dấu phẩy)", { ph: "không gian sống, công năng, ánh sáng tự nhiên" }, true),
       field("banned_words", "Từ cấm (cách nhau bằng dấu phẩy)", {}, true)),
+    h("section", { class: "panel stack" }, h("h2", {}, "Gói thiết kế"),
+      field("market_price", "Phí thiết kế thường gặp trên thị trường (để so sánh: \"thay vì ... thì chỉ ...\")", { max: 100, ph: "300.000-500.000đ/m²" }),
+      field("offer", "Gói thiết kế gồm những gì (mỗi dòng một mục, chỉ ghi điều có thật)", { rows: 5, ph: "Phối cảnh 3D nội thất\nBản vẽ mặt bằng công năng\nBóc tách vật liệu" }, true),
+      h("p", { class: "muted small" }, "Các dòng này thành phần ✅ trong bài tiếp cận bằng giá. Để trống thì AI chỉ nói về dịch vụ và điểm hay của thiết kế, không tự hứa hạng mục nào.")),
     h("section", { class: "panel stack" }, h("h2", {}, "Cuối bài và hình ảnh"),
       field("signature", "Chữ ký cuối bài (tự thêm vào mọi bài, hiện ở cảnh kết video)", { max: 600, rows: 4, ph: "📞 Hotline: ...\n📍 Địa chỉ: ...\n🌐 Website: ..." }, true),
       field("hashtags", "Hashtag luôn có (cách nhau bằng dấu cách)", { max: 300 }),
@@ -1441,7 +1635,7 @@ async function render() {
       : route.startsWith("#/reels/") ? await reelView(route.slice(8))
       : route === "#/reels" ? await reelsView()
       : route === "#/review" ? listView(false) : route === "#/published" ? listView(true)
-      : route === "#/calendar" ? await calendarView() : route === "#/members" && isAdmin() ? await membersView() : onAgentPage() && isAdmin() ? await agentView(route === "#/agent-train") : route === "#/before-after" ? beforeAfterView() : route === "#/series" ? seriesView() : route === "#/insights" && isAdmin() ? await insightsView() : route === "#/brand" && isAdmin() ? await brandView() : route === "#/pdf" ? pdfView() : route === "#/reference" ? refView() : createView(false);
+      : route === "#/calendar" ? await calendarView() : route === "#/members" && isAdmin() ? await membersView() : onAgentPage() && isAdmin() ? await agentView(route === "#/agent-train") : route === "#/paste" ? pasteRebrandView() : route === "#/before-after" ? beforeAfterView() : route === "#/series" ? seriesView() : route === "#/insights" && isAdmin() ? await insightsView() : route === "#/brand" && isAdmin() ? await brandView() : route === "#/pdf" ? pdfView() : route === "#/reference" ? refView() : createView(false);
   } catch (e) {
     view = [h("div", { class: "panel empty" }, h("p", {}, e.message), h("a", { href: "#/review" }, "Về danh sách chờ duyệt"))];
   }
@@ -1466,12 +1660,13 @@ async function start() {
       h("div", { class: "who" }, h("div", { class: "avatar" }, state.user.name.slice(0, 1).toUpperCase()),
         h("div", { class: "who-name" }, h("b", {}, state.user.full_name || state.user.name),
           h("span", {}, (isAdmin() ? "Quản trị viên" : "Người viết bài") + " · " + state.options.page)),
-        h("button", { onclick: async () => { await api("logout", {}); state.user = state.pdf = state.ref = state.search = state.ba = null; start(); } }, "Đăng xuất"))),
+        h("button", { onclick: async () => { await api("logout", {}); state.user = state.pdf = state.ref = state.search = state.ba = state.rebrand = null; start(); } }, "Đăng xuất"))),
     h("main", {}, h("div", { id: "jobs", class: "jobs" }), h("div", { id: "view" }))));
   await load();
   await poll();
 }
 
+window.addEventListener("paste", (e) => pasteRebrandView.onPaste?.(e));
 window.onhashchange = () => state.user && load().then(() => window.scrollTo(0, 0), (e) => toast(e.message));
 window.onbeforeunload = (e) => { if (draftView.dirty?.()) e.preventDefault(); };
 start().catch((e) => toast(e.message));

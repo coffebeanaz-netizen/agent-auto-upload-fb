@@ -14,12 +14,14 @@ DEFAULTS = {
     "tone": "Chuyên nghiệp, ấm áp, rõ ràng; không phô trương, không sáo rỗng.",
     "preferred_words": "",          # mỗi dòng/dấu phẩy một cụm
     "banned_words": "giá rẻ, rẻ nhất, số 1, cam kết 100%, tốt nhất",
+    "market_price": "",             # phí thiết kế phổ biến trên thị trường, để so sánh trong bài
+    "offer": "",                    # gói thiết kế gồm những gì, mỗi dòng một quyền lợi có thật
     "signature": "",                # chữ ký cuối bài: hotline, địa chỉ, website
     "hashtags": "#KHOIArchitects",  # luôn có ở cuối bài
     "accent": "#8c5a35",            # màu nhấn cho khung ảnh, ảnh bìa, video
 }
 LIMITS = {"self_name": 40, "customer_name": 40, "tone": 500, "preferred_words": 1000,
-          "banned_words": 1000, "signature": 600, "hashtags": 300, "accent": 7}
+          "banned_words": 1000, "offer": 1000, "market_price": 100, "signature": 600, "hashtags": 300, "accent": 7}
 _lock = threading.Lock()
 
 

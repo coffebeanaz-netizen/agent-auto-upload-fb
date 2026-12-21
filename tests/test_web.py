@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import threading
 import time
@@ -554,6 +555,23 @@ class WebTest(unittest.TestCase):
             r = self.call("nhanvien", f"/api/drafts/{job['draft']}/review", {})[1]
         self.assertEqual((r["score"], r["checks"][0]["name"]), (60, "Từ cấm"))
 
+    def test_posts_lead_with_price_by_default(self):
+        self.assertEqual(self.call("sep", "/api/brandkit", {"offer": "Phối cảnh 3D\nBản vẽ mặt bằng",
+                                                               "market_price": "300-500K/m²"})[0], 200)
+        post = {"message": "Bài", "image_prompts": ["a"]}
+        body = {"style": "indochine", "space": "living", "angle": "mixed", "topic": "", "count": 1}
+        with patch.dict(os.environ, {"PRICE_INFO": "Giá thiết kế: 100.000đ/m²"}), \
+                patch.object(gemini, "generate_json", return_value=post) as gen, \
+                patch.object(gemini, "generate_image", return_value=(b"img", "image/jpeg")):
+            for template, led in (("", True), ("free", False), ("story", False)):
+                self.call("nhanvien", "/api/drafts", {**body, "template": template})
+                self.assertEqual(self.wait("nhanvien")["status"], "done")
+                prompt = gen.call_args.args[0]
+                self.assertEqual("TIẾP CẬN KHÁCH BẰNG GIÁ" in prompt, led, template)
+                self.assertEqual("300-500K/m²" in prompt, led, template)
+                self.assertEqual("Phối cảnh 3D; Bản vẽ mặt bằng" in prompt, led, template)
+        self.assertNotIn("TIẾP CẬN", content.price_rules(""))  # chưa khai báo giá thì không mở bài bằng giá
+
     def test_channels_saved_on_draft(self):
         path = self.make(1)
         out = {"instagram": "IG", "video": "[0-3s] ...", "zalo": "Chào anh",
@@ -767,6 +785,101 @@ class WebTest(unittest.TestCase):
         self.assertEqual(status, 400)
         status, data, _ = self.raw("/api/music?name=nhac%20nen.mp3", b"ID3", self.cookies["nhanvien"], ctype="audio/mpeg")
         self.assertEqual((status, json.loads(data)["music"]), (200, ["nhac-nen.mp3"]))
+
+    @unittest.skipUnless(Image, "cần pillow")
+    def test_paste_clean_removes_old_logo_without_stamping(self):
+        def png(color, size=(900, 600)):
+            out = io.BytesIO()
+            Image.new("RGB", size, color).save(out, "PNG")
+            return out.getvalue()
+
+        def jpeg(color, size=(900, 600)):
+            out = io.BytesIO()
+            Image.new("RGB", size, color).save(out, "JPEG")
+            return out.getvalue()
+
+        # Giả lập người dùng Ctrl+V lần lượt 2 ảnh chụp màn hình vào cùng 1 khung upload
+        cookie = self.cookies["nhanvien"]
+        s1, u1, _ = self.raw("/api/refs/image", png("#dcd6ce"), cookie, ctype="image/png")
+        self.assertEqual(s1, 200)
+        up = json.loads(u1)
+        s2, u2, _ = self.raw(f"/api/refs/image?id={up['id']}", png("#c2b8ab"), cookie, ctype="image/png")
+        self.assertEqual(s2, 200)
+        up2 = json.loads(u2)
+        self.assertEqual(up2["images"], ["photo-001.jpg", "photo-002.jpg"])
+
+        # Kiểm tra bắt buộc xác nhận quyền sở hữu ảnh
+        bad_body = {"id": up["id"], "images": up2["images"], "owned": False}
+        self.assertEqual(self.call("nhanvien", "/api/rebrand/draft", bad_body)[0], 400)
+
+        # Chế độ AI gỡ logo cũ (2 bước: nhận diện tọa độ + inpaint) + AI tự viết bài, KHÔNG đè thêm logo mới
+        cleaned_img = jpeg("#e5e0d8", (900, 600))
+        json_replies = [
+            {"boxes": [{"box_2d": [490, 60, 515, 940]}, {"box_2d": [880, 430, 970, 570]}]},
+            {"boxes": [[880, 430, 970, 570]]},
+            {"message": "Bài biệt thự mới"},
+        ]
+        with patch.object(gemini, "generate_image", return_value=(cleaned_img, "image/jpeg")) as gen_img, \
+                patch.object(gemini, "generate_json", side_effect=json_replies) as gen_txt:
+            status, _ = self.call("nhanvien", "/api/rebrand/draft", {
+                "id": up["id"],
+                "images": up2["images"],
+                "remove_old": True,
+                "logo_hint": "logo góc dưới",
+                "style": "modern",
+                "kind": "photo",
+                "topic": "Biệt thự 3 tầng Hà Đông",
+                "message": "",
+                "owned": True,
+            })
+            self.assertEqual(status, 202)
+            job = self.wait("nhanvien")
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(gen_img.call_count, 2)
+        self.assertIn("logo góc dưới", gen_txt.call_args_list[0].args[0])
+        self.assertNotIn("watermark", gen_img.call_args_list[0].args[0].lower())
+        self.assertEqual(gen_txt.call_count, 3)
+
+        draft_path = "/api/drafts/" + job["draft"]
+        draft = self.call("sep", draft_path)[1]
+        self.assertEqual(len(draft["images"]), 2)
+        self.assertIn("Bài biệt thự mới", draft["message"])
+        # Ảnh xuất ra giữ đúng kích thước gốc 900x600 và góc trên phải sạch hoàn toàn (không bị đè logo mới)
+        out_bytes = self.raw(f"{draft_path}/images/{draft['images'][0]}", cookie=self.cookies["sep"])[1]
+        out_pil = Image.open(io.BytesIO(out_bytes))
+        self.assertEqual(out_pil.size, (900, 600))
+        tr_crop = out_pil.crop((680, 15, 885, 85))
+        self.assertLessEqual(len(tr_crop.getcolors(maxcolors=50000) or []), 5)
+
+        # Chế độ tự nhập nội dung + tắt gỡ logo
+        with patch.object(gemini, "generate_image") as no_ai_img, \
+                patch.object(gemini, "generate_json") as no_ai_txt:
+            status, _ = self.call("nhanvien", "/api/rebrand/draft", {
+                "id": up["id"],
+                "images": ["photo-001.jpg"],
+                "remove_old": False,
+                "message": "Nội dung tự soạn sẵn",
+                "owned": True,
+            })
+            self.assertEqual(status, 202)
+            job2 = self.wait("nhanvien")
+        self.assertEqual(job2["status"], "done", job2)
+        no_ai_img.assert_not_called()
+        no_ai_txt.assert_not_called()
+        draft2 = self.call("sep", "/api/drafts/" + job2["draft"])[1]
+        self.assertIn("Nội dung tự soạn sẵn", draft2["message"])
+
+        # Thao tác gỡ logo trực tiếp trên ảnh trong bản nháp Chờ duyệt
+        with patch.object(gemini, "generate_json", return_value={"boxes": [[850, 400, 960, 600]]}), \
+                patch.object(gemini, "generate_image", side_effect=RuntimeError("blocked")):
+            status, _ = self.call("nhanvien", f"/api/drafts/{job2['draft']}/rebrand", {
+                "image": "image-01.jpg",
+                "replace": False,
+            })
+            self.assertEqual(status, 202)
+            job3 = self.wait("nhanvien")
+        self.assertEqual(job3["status"], "done", job3)
+        self.assertEqual(len(self.call("sep", "/api/drafts/" + job2["draft"])[1]["images"]), 2)
 
 
 if __name__ == "__main__":

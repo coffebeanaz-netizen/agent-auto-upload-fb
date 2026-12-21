@@ -403,3 +403,9 @@ video.reel { width: 240px; aspect-ratio: 9 / 16; background: #111; border-radius
 .space-input { max-width: 160px; }
 .progress { height: 10px; border-radius: 5px; background: #efece7; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+
+/* Khung dán ảnh & gỡ logo */
+.paste-box { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 32px 24px; border: 2px dashed #c89a74; border-radius: 14px; background: #faf6f1; text-align: center; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
+.paste-box:hover, .paste-box:focus, .paste-box.over { border-color: var(--accent); background: #f4ebe1; box-shadow: 0 0 0 4px rgb(140 90 53 / .12); outline: none; }
+.paste-box.flash { background: #e7f0e3; border-color: var(--ok); }
+.paste-icon { font-size: 32px; line-height: 1; }
